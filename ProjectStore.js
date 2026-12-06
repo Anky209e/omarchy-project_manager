@@ -395,13 +395,24 @@ function frecencyScore(entry, now) {
   return count * recency
 }
 
+function projectFrecency(project, usage, now) {
+  var paths = [project.path].concat(project.aliases || [])
+  var best = 0
+  for (var i = 0; i < paths.length; i++) {
+    var entry = usage[paths[i]] || usage[pathKey(paths[i])]
+    var score = frecencyScore(entry, now)
+    if (score > best) best = score
+  }
+  return best
+}
+
 function rankProjects(projects, usage, now) {
   var list = Array.isArray(projects) ? projects.slice() : []
   var u = isObject(usage) ? usage : {}
   list.sort(function (a, b) {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-    var sa = frecencyScore(u[a.path], now)
-    var sb = frecencyScore(u[b.path], now)
+    var sa = projectFrecency(a, u, now)
+    var sb = projectFrecency(b, u, now)
     if (Math.abs(sa - sb) > 1e-9) return sb - sa
     return String(a.name).localeCompare(String(b.name))
   })
@@ -875,16 +886,19 @@ function defaultRoot(config, home) {
 
 function sanitizeProjectName(name) {
   var n = String(name || "").trim().replace(/^[-]+/, "")
-  if (!n || n.indexOf("/") >= 0 || n === "." || n === "..") return ""
+  if (!n || /[\x00-\x1f\x7f]/.test(n) || n.indexOf("/") >= 0 || n === "." || n === "..") return ""
   return n
 }
 
 function cloneCommand(config, home, url) {
   var u = String(url || "").trim()
-  if (!/^(https?:\/\/|git@|ssh:\/\/|git:\/\/|file:\/\/|\/)/.test(u)) return null
+  if (/[\x00-\x1f\x7f]/.test(u) || !/^(https?:\/\/|git@|ssh:\/\/|git:\/\/|file:\/\/|\/)/.test(u)) return null
   var root = defaultRoot(config, home)
-  return { argv: ["bash", "-lc", "mkdir -p " + shellQuote(root)
-    + " && cd " + shellQuote(root) + " && git clone -- " + shellQuote(u)] }
+  return { argv: [
+    "bash", "-lc",
+    'mkdir -p -- "$1" && cd -- "$1" && GIT_TERMINAL_PROMPT=0 git clone -- "$2"',
+    "project-manager", root, u
+  ] }
 }
 
 function newProjectCommand(config, home, name) {

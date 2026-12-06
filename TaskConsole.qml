@@ -77,6 +77,7 @@ Item {
       Text {
         width: Math.max(0, parent.width - cancelButton.width - retryButton.width - copyButton.width - parent.spacing * 3)
         anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
         text: {
           var state = taskView.runner.state
           if (state === "running") return "● Running"
@@ -86,7 +87,13 @@ Item {
           var seconds = Math.max(0, (taskView.runner.finishedAt - taskView.runner.startedAt) / 1000).toFixed(1)
           return (state === "succeeded" ? "Completed" : "Failed") + " · exit " + taskView.runner.exitCode + " · " + seconds + "s"
         }
-        color: taskView.runner.state === "failed" ? taskView.urgent : taskView.accent
+        color: {
+          var state = taskView.runner.state
+          if (state === "failed") return taskView.urgent
+          if (state === "cancelled" || state === "cancelling" || state === "idle")
+            return Qt.rgba(taskView.foreground.r, taskView.foreground.g, taskView.foreground.b, 0.72)
+          return taskView.accent
+        }
         font.family: taskView.fontFamily
         font.pixelSize: taskView.captionSize
         elide: Text.ElideRight
@@ -157,7 +164,8 @@ Item {
           background: null
           onSelectedTextChanged: { if (selectedText.length > 0) taskView.followOutput = false }
           onTextChanged: Qt.callLater(function () {
-            if (taskView.followOutput) taskView.flickable.contentY = Math.max(0, scroll.contentHeight - scroll.availableHeight)
+            if (taskView.followOutput && taskView.flickable)
+              taskView.flickable.contentY = Math.max(0, scroll.contentHeight - scroll.availableHeight)
           })
         }
       }
@@ -165,7 +173,8 @@ Item {
       Connections {
         target: taskView.flickable
         function onContentYChanged() {
-          if (taskView.flickable.moving) taskView.followOutput = taskView.flickable.contentY >= scroll.contentHeight - scroll.availableHeight - 20
+          if (taskView.flickable && taskView.flickable.moving)
+            taskView.followOutput = taskView.flickable.contentY >= scroll.contentHeight - scroll.availableHeight - 20
         }
       }
       OverlayButton {

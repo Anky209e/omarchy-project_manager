@@ -21,8 +21,11 @@ Item {
   signal finished()
 
   function append(text) {
-    // Display terminal output as plain text, stripping common ANSI sequences.
-    var clean = String(text).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\r/g, "")
+    // Display terminal output as plain text, stripping common ANSI CSI/OSC sequences.
+    var clean = String(text)
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+      .replace(/\r/g, "")
     var pending = pendingOutput + clean + "\n"
     if (pending.length > outputLimit) truncated = true
     pendingOutput = pending.slice(-outputLimit)

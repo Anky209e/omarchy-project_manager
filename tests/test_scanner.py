@@ -201,6 +201,25 @@ class ScannerTests(unittest.TestCase):
         project = self.scan('--', self.root)['projects'][0]
         self.assertEqual(project['git']['remote'], '')
 
+    def test_detects_bun_lock_and_python_pytest_fallback(self):
+        node_dir = self.root / 'bun-app'
+        node_dir.mkdir()
+        (node_dir / 'package.json').write_text('{"scripts":{"dev":"true"}}')
+        (node_dir / 'bun.lock').write_text('{}')
+        py_dir = self.root / 'py-app'
+        py_dir.mkdir()
+        (py_dir / 'pyproject.toml').write_text('[project]\nname = "py-app"\n')
+        # Ensure uv is not found in a clean PATH without system uv
+        self.env['PATH'] = str(self.bin) + ':/usr/bin:/bin'
+        if shutil.which('uv', path='/usr/bin:/bin') is None:
+            result = self.scan('--', node_dir, py_dir)
+            by_path = {p['path']: p for p in result['projects']}
+            self.assertIn('bun run dev', [t['name'] for t in by_path[str(node_dir)]['tasks']])
+            self.assertEqual([t['name'] for t in by_path[str(py_dir)]['tasks']], ['pytest'])
+        else:
+            result = self.scan('--', node_dir)
+            self.assertIn('bun run dev', [t['name'] for t in result['projects'][0]['tasks']])
+
 
 if __name__ == '__main__':
     unittest.main()

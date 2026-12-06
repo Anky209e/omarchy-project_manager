@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 
 ListView {
   id: menu
@@ -18,11 +19,24 @@ ListView {
   property int rowHeight: 36
   property int padding: 10
   property int cornerRadius: 6
+  property bool pointerPrimed: false
+  property real lastPointerX: 0
+  property real lastPointerY: 0
   signal selectionRequested(int index)
   signal actionRequested(int index)
   clip: true
   spacing: 3
   boundsBehavior: Flickable.StopAtBounds
+  ScrollBar.vertical: ScrollBar {
+    policy: menu.contentHeight > menu.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+    width: 4
+    contentItem: Rectangle {
+      implicitWidth: 4
+      radius: 2
+      color: Qt.rgba(menu.foreground.r, menu.foreground.g, menu.foreground.b, 0.26)
+    }
+    background: Item {}
+  }
   model: entries
   section.property: "groupName"
   section.criteria: ViewSection.FullString
@@ -32,13 +46,35 @@ ListView {
     height: menu.captionSize + menu.padding * 2
     verticalAlignment: Text.AlignVCenter
     text: section.toUpperCase()
+    textFormat: Text.PlainText
     color: menu.accent
     font.family: menu.fontFamily
     font.pixelSize: menu.captionSize
     font.letterSpacing: 1
   }
 
+  function resetPointer() {
+    pointerPrimed = false
+    lastPointerX = 0
+    lastPointerY = 0
+  }
+
+  function pointerMoved(item, mouse) {
+    var pt = item.mapToItem(menu, mouse.x, mouse.y)
+    if (!pointerPrimed) {
+      pointerPrimed = true
+      lastPointerX = pt.x
+      lastPointerY = pt.y
+      return false
+    }
+    if (Math.abs(pt.x - lastPointerX) <= 1 && Math.abs(pt.y - lastPointerY) <= 1) return false
+    lastPointerX = pt.x
+    lastPointerY = pt.y
+    return true
+  }
+
   function populate() {
+    resetPointer()
     entries.clear()
     for (var i = 0; i < actions.length; i++) {
       var a = actions[i]
@@ -91,6 +127,7 @@ ListView {
         Text {
           id: hint
           text: row.shortcut
+          textFormat: Text.PlainText
           color: row.highlighted ? menu.selectedText : menu.foreground
           opacity: 0.8
           font.family: menu.fontFamily
@@ -114,7 +151,9 @@ ListView {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: row.actionable ? Qt.PointingHandCursor : Qt.ArrowCursor
-      onPositionChanged: menu.selectionRequested(row.index)
+      onPositionChanged: function (mouse) {
+        if (menu.pointerMoved(row, mouse)) menu.selectionRequested(row.index)
+      }
       onClicked: {
         menu.selectionRequested(row.index)
         if (row.actionable) menu.actionRequested(row.index)

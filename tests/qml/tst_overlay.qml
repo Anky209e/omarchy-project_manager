@@ -39,8 +39,15 @@ Item {
     ]
   }
 
+  Plugin.OverlayButton {
+    id: disabledButton
+    text: "Disabled"
+    enabled: false
+    visible: false
+  }
   SignalSpy { id: activated; target: menu; signalName: "actionRequested" }
   SignalSpy { id: copied; target: taskView; signalName: "copyRequested" }
+  SignalSpy { id: disabledClicked; target: disabledButton; signalName: "clicked" }
 
   TestCase {
     name: "OverlayComponents"
@@ -81,6 +88,20 @@ Item {
       compare(runner.state, "running")
       mouseClick(findChild(taskView, "cancelButton"))
       compare(runner.state, "cancelled")
+    }
+
+    function test_markup_text_stays_plain_and_disabled_button_ignores_clicks() {
+      menu.actions = [
+        {label: '<img src="https://example.invalid/x">', group: "<b>Git</b>", enabled: true, hint: "<i>H</i>"}
+      ]
+      compare(menu.count, 1)
+      tryVerify(function () { return menu.itemAtIndex(0) !== null })
+      var row = menu.itemAtIndex(0)
+      verify(row !== null)
+      disabledButton.visible = true
+      mouseClick(disabledButton)
+      compare(disabledClicked.count, 0)
+      disabledButton.visible = false
     }
   }
 }

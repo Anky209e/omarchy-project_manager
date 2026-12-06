@@ -224,3 +224,16 @@ test('workspace task selections persist and can override configured defaults', (
   const cleared = Store.updatePreference(reopened, '/tmp/project', 'workspaceTasks', [])
   assert.deepEqual(Store.applyPreferences(projects, cleared, config, [])[0].workspace.tasks, [])
 })
+
+test('rankProjects respects usage recorded under project aliases and rejects control chars in prompts', () => {
+  const ranked = Store.rankProjects([
+    {name: 'Alpha', path: '/real/alpha', aliases: []},
+    {name: 'Beta', path: '/real/beta', aliases: ['/linked/beta/']}
+  ], {'/linked/beta': {count: 3, last: 1000}}, 1000)
+  assert.equal(ranked[0].name, 'Beta')
+  assert.equal(Store.sanitizeProjectName('bad\nname'), '')
+  assert.equal(Store.cloneCommand({}, '/home/test', 'https://example.com/repo.git\necho'), null)
+  const clone = Store.cloneCommand({}, '/home/test', 'https://example.com/repo.git')
+  assert.equal(clone.argv.at(-1), 'https://example.com/repo.git')
+  assert.ok(clone.argv.join(' ').includes('GIT_TERMINAL_PROMPT=0'))
+})

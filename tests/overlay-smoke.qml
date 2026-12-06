@@ -135,9 +135,14 @@ ShellRoot {
           harness.runner.append(new Array(200).join("x"))
           harness.runner.flush()
           harness.require(harness.runner.output.length <= 100 && harness.runner.truncated, "Output cap failed")
+          harness.runner.append("\x1b]0;title\x07ok")
+          harness.runner.flush()
+          harness.require(harness.runner.output.indexOf("ok") >= 0 && harness.runner.output.indexOf("title") < 0, "OSC cleanup failed")
           harness.runner.outputLimit = 131072
           harness.restored.mode = "list"
+          harness.restored.focusArea = "actions"
           harness.restored.setFilter("no-matching-project")
+          harness.require(harness.restored.focusArea === "projects", "Filtering did not focus project list")
           harness.require(harness.restored.displayProjects.length === 0, "Empty search failed")
           harness.restored.openPrompt("new-project", "New project name")
           harness.capture("empty-prompt")
@@ -146,6 +151,12 @@ ShellRoot {
         case 9: {
           var input = harness.find(harness.restored, "promptInput")
           harness.require(input !== null && input.activeFocus, "Prompt input did not get focus")
+          input.insert(0, "bad/name")
+          harness.restored.acceptPrompt()
+          harness.require(harness.restored.mode === "prompt" && harness.restored.promptError.length > 0, "Invalid prompt did not stay open with error")
+          input.selectAll()
+          input.remove(input.selectionStart, input.selectionEnd)
+          harness.require(harness.restored.promptError === "", "Prompt error did not clear on edit")
           input.insert(0, "Project name")
           input.select(0, 7)
           input.remove(input.selectionStart, input.selectionEnd)

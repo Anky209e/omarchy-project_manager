@@ -224,7 +224,7 @@ detect_types() {
 
 node_tasks() {
   local d="$1" pm=npm scripts s quoted i=0
-  has "$d" bun.lockb && pm=bun
+  has "$d" bun.lockb || has "$d" bun.lock && pm=bun
   has "$d" pnpm-lock.yaml && pm=pnpm
   has "$d" yarn.lock && pm=yarn
   task "Install dependencies" "$pm install" "$pm"
@@ -298,8 +298,11 @@ detect_tasks() {
       task "go test" "go test ./..." go
       ;;
     python)
-      if has "$d" uv.lock || has "$d" pyproject.toml; then task "uv run pytest" "uv run pytest" uv
-      else task "pytest" "pytest" pytest; fi
+      if has "$d" uv.lock || { has "$d" pyproject.toml && command -v uv >/dev/null 2>&1; }; then
+        task "uv run pytest" "uv run pytest" uv
+      else
+        task "pytest" "pytest" pytest
+      fi
       ;;
     nix)
       task "nix develop" "nix develop" nix
