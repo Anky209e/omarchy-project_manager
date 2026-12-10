@@ -33,6 +33,46 @@ ShellRoot {
     }
     return null
   }
+  function countVisibleText(object, needle) {
+    if (!object || !object.visible) return 0
+    var count = (object.text !== undefined && String(object.text) === needle) ? 1 : 0
+    var children = object.children || []
+    for (var i = 0; i < children.length; i++)
+      count += countVisibleText(children[i], needle)
+    return count
+  }
+  function assertValidGroupHeaders(instanceRoot, context) {
+    var list = find(instanceRoot, "resultList")
+    require(list !== null && list.model !== null, context + ": resultList missing")
+    var seen = {}
+    var prevKey = null
+    var ungroupedHeaders = 0
+    for (var i = 0; i < list.model.count; i++) {
+      var row = list.model.get(i)
+      var key = row.groupName ? "g:" + row.groupName.toLowerCase() : "u:"
+      if (row.showSection) {
+        require(key !== prevKey, context + ": consecutive duplicate section header for " + key)
+        require(!seen[key], context + ": repeated section header for " + key)
+        seen[key] = true
+        if (!row.groupName) ungroupedHeaders++
+      }
+      prevKey = key
+    }
+    require(ungroupedHeaders <= 1, context + ": multiple UNGROUPED section headers in model")
+    var delegates = []
+    var items = list.contentItem.children || []
+    for (var j = 0; j < items.length; j++) {
+      if (items[j] && items[j].projectIndex !== undefined && items[j].visible)
+        delegates.push(items[j])
+    }
+    delegates.sort(function (a, b) { return a.y - b.y })
+    for (var k = 1; k < delegates.length; k++) {
+      require(delegates[k].y >= delegates[k - 1].y + delegates[k - 1].height - 0.5,
+        context + ": overlapping list rows at index " + k)
+    }
+    require(countVisibleText(list.contentItem, "UNGROUPED") <= 1,
+      context + ": duplicate visible UNGROUPED header in ListView")
+  }
   function capture(name) {
     waitingForCapture = true
     window.contentItem.grabToImage(function(result) {
@@ -87,6 +127,48 @@ ShellRoot {
           harness.require(harness.restored.currentProject.editorId === harness.chosenEditor, "Editor did not persist")
           harness.runner = harness.find(harness.restored, "taskRunner")
           harness.require(harness.runner !== null, "Task runner missing")
+          harness.assertValidGroupHeaders(harness.restored, "grouped+ungrouped")
+          // Add extra ungrouped projects, then inject a grouped project and verify
+          // UNGROUPED stays single and non-overlapping across rebuilds.
+          var baseProjects = harness.restored.projects.slice()
+          var expanded = baseProjects.slice()
+          for (var u = 0; u < 6; u++) {
+            expanded.push({
+              name: "Extra " + u,
+              path: "/tmp/extra-" + u,
+              type: "folder",
+              typeLabel: "Folder",
+              icon: "folder",
+              editorId: "",
+              group: "",
+              git: { hasGit: false, dirty: false, branch: "", remoteUrl: "" },
+              tags: [],
+              pinned: false,
+              tasks: []
+            })
+          }
+          harness.restored.projects = expanded
+          harness.restored.rebuild()
+          harness.assertValidGroupHeaders(harness.restored, "many-ungrouped+one-group")
+          var newGrouped = expanded.slice()
+          newGrouped.push({
+            name: "New Grouped Project",
+            path: "/tmp/new-grouped",
+            type: "node",
+            typeLabel: "Node",
+            icon: "node",
+            editorId: "",
+            group: "Beta",
+            git: { hasGit: false, dirty: false, branch: "", remoteUrl: "" },
+            tags: [],
+            pinned: false,
+            tasks: []
+          })
+          harness.restored.projects = newGrouped
+          harness.restored.rebuild()
+          harness.assertValidGroupHeaders(harness.restored, "after-adding-grouped-project")
+          harness.restored.projects = baseProjects
+          harness.restored.rebuild()
           harness.capture("projects")
           harness.stage = 3
           return

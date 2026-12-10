@@ -372,11 +372,17 @@ Item {
     var grouped = Store.groupProjects(Store.filterProjects(root.projects, root.filterText))
     var visible = grouped.map(function (entry) { return entry.project })
     root.displayProjects = visible
-    root.hasGroupedProjects = grouped.some(function (entry) { return entry.section.length > 0 })
+    var hasGroups = grouped.some(function (entry) { return entry.section.length > 0 })
+    root.hasGroupedProjects = hasGroups
 
     displayModel.clear()
+    var prevSectionKey = null
     for (var i = 0; i < visible.length; i++) {
       var row = Store.projectRow(visible[i])
+      var sec = grouped[i].section
+      var secKey = sec ? "g:" + sec.toLowerCase() : "u:"
+      var showSec = hasGroups && secKey !== prevSectionKey
+      prevSectionKey = secKey
       displayModel.append({
         name: row.name,
         path: row.path,
@@ -389,7 +395,8 @@ Item {
         hasGit: row.hasGit,
         hasRemote: row.hasRemote,
         pinned: row.pinned,
-        groupName: grouped[i].section,
+        groupName: sec,
+        showSection: showSec,
         projectIndex: i
       })
     }
@@ -1429,35 +1436,10 @@ Item {
 
                 ListView {
                   id: resultList
+                  objectName: "resultList"
                   anchors.fill: parent
                   anchors.margins: root.sSm
                   model: displayModel
-                  section.property: "groupName"
-                  section.delegate: Item {
-                    required property string section
-                    readonly property bool showHeader: root.hasGroupedProjects
-                    width: resultList.width
-                    height: showHeader ? root.sp(24) : 0
-                    visible: showHeader
-                    clip: true
-                    Text {
-                      anchors.left: parent.left
-                      anchors.right: parent.right
-                      anchors.bottom: parent.bottom
-                      anchors.leftMargin: root.sp(6)
-                      anchors.rightMargin: root.sp(6)
-                      anchors.bottomMargin: root.sp(5)
-                      text: (parent.section || strings.t("group.ungrouped", "Ungrouped")).toUpperCase()
-                      textFormat: Text.PlainText
-                      color: parent.section ? root.accent : root.foreground
-                      opacity: parent.section ? 0.95 : 0.58
-                      font.family: root.fontFamily
-                      font.pixelSize: root.fCaption
-                      font.weight: Font.Bold
-                      font.letterSpacing: 0.8
-                      elide: Text.ElideRight
-                    }
-                  }
                   clip: true
                   spacing: root.sp(2)
                   boundsBehavior: Flickable.StopAtBounds
@@ -1472,8 +1454,8 @@ Item {
                     background: Item {}
                   }
 
-                  delegate: Rectangle {
-                    id: row
+                  delegate: Item {
+                    id: rowItem
                     required property int index
                     required property string name
                     required property string path
@@ -1484,137 +1466,174 @@ Item {
                     required property bool dirty
                     required property bool hasGit
                     required property bool pinned
+                    required property string groupName
+                    required property bool showSection
                     required property int projectIndex
 
                     readonly property bool hasCursor: root.cursorActive
                       && root.focusArea === "projects" && index === root.selectedIndex
+                    readonly property int headerHeight: showSection ? root.sp(24) : 0
 
                     width: ListView.view.width
-                    height: root.rowHeight
-                    radius: root.innerRadius
-                    color: hasCursor ? root.selectedBackground : (index === root.selectedIndex ? root.surface : "transparent")
-                    border.width: (hasCursor || index === root.selectedIndex) ? Commons.Style.normalBorderWidth : 0
-                    border.color: hasCursor ? root.accent : root.divider
+                    height: headerHeight + root.rowHeight
 
-                    Row {
+                    Column {
                       anchors.fill: parent
-                      anchors.leftMargin: root.sp(10)
-                      anchors.rightMargin: root.sp(8)
-                      anchors.topMargin: root.sp(7)
-                      anchors.bottomMargin: root.sp(7)
-                      spacing: root.sp(8)
-                      Text {
-                        id: rowIcon
-                        textFormat: Text.PlainText
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: row.icon || "\uf07b"
-                        color: row.hasCursor ? root.selectedText : root.accent
-                        font.family: root.fontFamily
-                        font.pixelSize: root.fHeading
-                      }
-                      Column {
-                        width: Math.max(0, parent.width - rowIcon.width - pinButton.width - parent.spacing * 2)
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: root.sp(3)
+                      spacing: 0
+
+                      Item {
+                        width: parent.width
+                        height: rowItem.headerHeight
+                        visible: rowItem.showSection
+                        clip: true
                         Text {
-                          width: parent.width
-                          textFormat: Text.StyledText
-                          text: Store.highlightHtml(row.name, root.filterText)
-                          color: row.hasCursor ? root.selectedText : root.foreground
-                          font.family: root.fontFamily
-                          font.pixelSize: root.fTitle
-                          font.weight: Font.DemiBold
-                          elide: Text.ElideRight
-                        }
-                        Text {
-                          width: parent.width
+                          anchors.left: parent.left
+                          anchors.right: parent.right
+                          anchors.bottom: parent.bottom
+                          anchors.leftMargin: root.sp(6)
+                          anchors.rightMargin: root.sp(6)
+                          anchors.bottomMargin: root.sp(5)
+                          text: (rowItem.groupName || strings.t("group.ungrouped", "Ungrouped")).toUpperCase()
                           textFormat: Text.PlainText
-                          text: row.path.indexOf(root.home + "/") === 0 ? "~" + row.path.slice(root.home.length) : row.path
-                          color: row.hasCursor ? root.selectedText : root.foreground
-                          opacity: 0.72
+                          color: rowItem.groupName ? root.accent : root.foreground
+                          opacity: rowItem.groupName ? 0.95 : 0.58
                           font.family: root.fontFamily
                           font.pixelSize: root.fCaption
-                          elide: Text.ElideMiddle
+                          font.weight: Font.Bold
+                          font.letterSpacing: 0.8
+                          elide: Text.ElideRight
                         }
+                      }
+
+                      Rectangle {
+                        id: row
+                        width: parent.width
+                        height: root.rowHeight
+                        radius: root.innerRadius
+                        color: rowItem.hasCursor ? root.selectedBackground : (rowItem.index === root.selectedIndex ? root.surface : "transparent")
+                        border.width: (rowItem.hasCursor || rowItem.index === root.selectedIndex) ? Commons.Style.normalBorderWidth : 0
+                        border.color: rowItem.hasCursor ? root.accent : root.divider
+
                         Row {
-                          width: parent.width
-                          spacing: root.sp(6)
-                          Rectangle {
-                            id: branchBadge
-                            visible: row.hasGit
-                            width: Math.min(parent.width * 0.62, branchLabel.implicitWidth + root.sp(10))
-                            height: root.fCaption + root.sp(4)
-                            radius: root.innerRadius
-                            color: Commons.Util.alpha(row.dirty ? root.urgent : root.accent, 0.14)
-                            border.width: 1
-                            border.color: Commons.Util.alpha(row.dirty ? root.urgent : root.accent, 0.42)
+                          anchors.fill: parent
+                          anchors.leftMargin: root.sp(10)
+                          anchors.rightMargin: root.sp(8)
+                          anchors.topMargin: root.sp(7)
+                          anchors.bottomMargin: root.sp(7)
+                          spacing: root.sp(8)
+                          Text {
+                            id: rowIcon
+                            textFormat: Text.PlainText
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: rowItem.icon || "\uf07b"
+                            color: rowItem.hasCursor ? root.selectedText : root.accent
+                            font.family: root.fontFamily
+                            font.pixelSize: root.fHeading
+                          }
+                          Column {
+                            width: Math.max(0, parent.width - rowIcon.width - pinButton.width - parent.spacing * 2)
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: root.sp(3)
                             Text {
-                              id: branchLabel
-                              textFormat: Text.PlainText
-                              anchors.fill: parent
-                              anchors.leftMargin: root.sp(5)
-                              anchors.rightMargin: root.sp(5)
-                              verticalAlignment: Text.AlignVCenter
-                              text: "\uf126 " + row.gitText
-                              color: row.hasCursor ? root.selectedText : (row.dirty ? root.urgent : root.accent)
+                              width: parent.width
+                              textFormat: Text.StyledText
+                              text: Store.highlightHtml(rowItem.name, root.filterText)
+                              color: rowItem.hasCursor ? root.selectedText : root.foreground
                               font.family: root.fontFamily
-                              font.pixelSize: root.fCaption
+                              font.pixelSize: root.fTitle
+                              font.weight: Font.DemiBold
                               elide: Text.ElideRight
                             }
+                            Text {
+                              width: parent.width
+                              textFormat: Text.PlainText
+                              text: rowItem.path.indexOf(root.home + "/") === 0 ? "~" + rowItem.path.slice(root.home.length) : rowItem.path
+                              color: rowItem.hasCursor ? root.selectedText : root.foreground
+                              opacity: 0.72
+                              font.family: root.fontFamily
+                              font.pixelSize: root.fCaption
+                              elide: Text.ElideMiddle
+                            }
+                            Row {
+                              width: parent.width
+                              spacing: root.sp(6)
+                              Rectangle {
+                                id: branchBadge
+                                visible: rowItem.hasGit
+                                width: Math.min(parent.width * 0.62, branchLabel.implicitWidth + root.sp(10))
+                                height: root.fCaption + root.sp(4)
+                                radius: root.innerRadius
+                                color: Commons.Util.alpha(rowItem.dirty ? root.urgent : root.accent, 0.14)
+                                border.width: 1
+                                border.color: Commons.Util.alpha(rowItem.dirty ? root.urgent : root.accent, 0.42)
+                                Text {
+                                  id: branchLabel
+                                  textFormat: Text.PlainText
+                                  anchors.fill: parent
+                                  anchors.leftMargin: root.sp(5)
+                                  anchors.rightMargin: root.sp(5)
+                                  verticalAlignment: Text.AlignVCenter
+                                  text: "\uf126 " + rowItem.gitText
+                                  color: rowItem.hasCursor ? root.selectedText : (rowItem.dirty ? root.urgent : root.accent)
+                                  font.family: root.fontFamily
+                                  font.pixelSize: root.fCaption
+                                  elide: Text.ElideRight
+                                }
+                              }
+                              Text {
+                                textFormat: Text.PlainText
+                                width: Math.max(0, parent.width - (rowItem.hasGit ? branchBadge.width + parent.spacing : 0))
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: rowItem.typeLabel ? (rowItem.typeLabel + " · " + rowItem.editorLabel) : rowItem.editorLabel
+                                color: rowItem.hasCursor ? root.selectedText : root.foreground
+                                opacity: 0.78
+                                font.family: root.fontFamily
+                                font.pixelSize: root.fCaption
+                                elide: Text.ElideRight
+                              }
+                            }
                           }
-                          Text {
-                            textFormat: Text.PlainText
-                            width: Math.max(0, parent.width - (row.hasGit ? branchBadge.width + parent.spacing : 0))
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: row.typeLabel ? (row.typeLabel + " · " + row.editorLabel) : row.editorLabel
-                            color: row.hasCursor ? root.selectedText : root.foreground
-                            opacity: 0.78
-                            font.family: root.fontFamily
-                            font.pixelSize: root.fCaption
-                            elide: Text.ElideRight
+                          Item { width: pinButton.width; height: 1 }
+                        }
+
+                        MouseArea {
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          cursorShape: Qt.PointingHandCursor
+                          onPositionChanged: function (mouse) {
+                            root.selectFromPointer(rowItem.index, row, mouse)
+                          }
+                          onClicked: {
+                            root.cursorActive = true
+                            root.focusArea = "projects"
+                            root.selectedIndex = rowItem.index
+                            root.rebuildActions()
+                          }
+                          onDoubleClicked: root.activateIndex(rowItem.index)
+                        }
+                        OverlayButton {
+                          id: pinButton
+                          anchors.right: parent.right
+                          anchors.verticalCenter: parent.verticalCenter
+                          anchors.rightMargin: root.sp(8)
+                          text: "\uf08d"
+                          subtle: !rowItem.pinned
+                          active: rowItem.pinned
+                          foreground: rowItem.hasCursor ? root.selectedText : root.foreground
+                          background: root.background
+                          accent: root.accent
+                          fontFamily: root.fontFamily; pixelSize: root.fCaption
+                          padding: root.sp(5); radius: root.innerRadius
+                          opacity: rowItem.pinned ? 1 : (rowItem.hasCursor ? 0.50 : 0.25)
+                          Accessible.name: rowItem.pinned ? "Unpin " + rowItem.name : "Pin " + rowItem.name
+                          enabled: root.preferencesLoaded
+                          onClicked: {
+                            root.selectedIndex = rowItem.index
+                            root.togglePin()
                           }
                         }
                       }
-                      Item { width: pinButton.width; height: 1 }
                     }
-
-                    MouseArea {
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onPositionChanged: function (mouse) {
-                        root.selectFromPointer(row.index, row, mouse)
-                      }
-                      onClicked: {
-                        root.cursorActive = true
-                        root.focusArea = "projects"
-                        root.selectedIndex = row.index
-                        root.rebuildActions()
-                      }
-                      onDoubleClicked: root.activateIndex(row.index)
-                    }
-                    OverlayButton {
-                      id: pinButton
-                      anchors.right: parent.right
-                      anchors.verticalCenter: parent.verticalCenter
-                      anchors.rightMargin: root.sp(8)
-                      text: "\uf08d"
-                      subtle: !row.pinned
-                      active: row.pinned
-                      foreground: row.hasCursor ? root.selectedText : root.foreground
-                      background: root.background
-                      accent: root.accent
-                      fontFamily: root.fontFamily; pixelSize: root.fCaption
-                      padding: root.sp(5); radius: root.innerRadius
-                      opacity: row.pinned ? 1 : (row.hasCursor ? 0.50 : 0.25)
-                      Accessible.name: row.pinned ? "Unpin " + row.name : "Pin " + row.name
-                      enabled: root.preferencesLoaded
-                      onClicked: {
-                        root.selectedIndex = row.index
-                        root.togglePin()
-                      }
-                    }
-
                   }
                 }
 
