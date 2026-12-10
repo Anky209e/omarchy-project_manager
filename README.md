@@ -16,14 +16,14 @@ It has its own plugin ID and does not replace the built-in clipboard.
   git repositories and Godot projects (`project.godot`), plus any explicit
   entries from the config file.
 - **Project types** — each project is tagged by the files it contains (Node,
-  Rust, Go, Python, Nix, CMake, Ruby, PHP, Make, Just, Godot) and shown with a
-  matching icon/label.
+  Deno, Rust, Go, Python, Nix, CMake, Ruby, PHP, Make, Just, Godot) and shown
+  with a matching icon/label.
 - **Auto-detected tasks** — project tasks are read straight from `package.json`
-  scripts, `Makefile`/`justfile` targets, and `Cargo.toml`/`go.mod`/`pyproject`
-  markers, so most projects need no task config. Make and Just tasks also appear
-  alongside language tasks; Just detection lists parameterless recipes from
-  `justfile`, `Justfile`, or `.justfile`. Tasks with a missing tool are
-  greyed out.
+  scripts, `deno.json`/`deno.jsonc` tasks, `Makefile`/`justfile` targets, and
+  `Cargo.toml`/`go.mod`/`pyproject` markers, so most projects need no task
+  config. Make and Just tasks also appear alongside language tasks; Just
+  detection lists parameterless recipes from `justfile`, `Justfile`, or
+  `.justfile`. Tasks with a missing tool are greyed out.
 - **Omarchy default editor** — by default projects open with whichever editor
   you selected via `omarchy default editor` (through `omarchy-launch-editor`),
   so the plugin follows that choice automatically.
@@ -53,8 +53,9 @@ It has its own plugin ID and does not replace the built-in clipboard.
 - **Fresh metadata** — opening the overlay refreshes projects and Git status.
 - **Browser & clipboard** — `Ctrl+G` opens the repository remote; `Ctrl+Y` copies
   the project path.
-- **Fuzzy search** — filter matches on name, path, tags, editor and branch as a
-  subsequence, with matches highlighted.
+- **Fuzzy search & quick filters** — filter matches on name, path, tags,
+  group, editor and branch as a subsequence, plus `@dirty`, `@pinned`, `@git`,
+  `group:<name>`, and `type:<name>` tokens (clickable in the top bar too).
 - **Tasks** — `Ctrl+1`..`Ctrl+9` runs a task in the overlay with live stdout and
   stderr, exit status, Copy output, Stop, and Rerun. `Ctrl+O` returns to the
   latest output while you browse projects. One managed task runs at a time;
@@ -63,9 +64,11 @@ It has its own plugin ID and does not replace the built-in clipboard.
   to scan. Disabled actions explain missing tools or unsupported remotes.
 - **Frecency** — the projects you open most, most recently, float to the top.
 
-## Install
+## Setup
 
-Add the plugin straight from GitHub:
+### 1. Install and enable the plugin
+
+Install straight from GitHub (or install from `plugins.omarchy.org`):
 
 ```sh
 omarchy plugin add https://github.com/Anky209e/omarchy-project_manager.git --enable
@@ -80,33 +83,72 @@ plugin and never asks for `sudo`.
 > Omarchy shell process with your user permissions. Only install repositories
 > you trust, and read them first if you are unsure.
 
-If you installed without `--enable`, enable it later:
+If you installed without `--enable`, enable it and verify discovery:
 
 ```sh
 omarchy plugin enable io.github.anky209e.project-manager
+omarchy plugin list
 ```
 
-### Bind a key
+Test toggling the overlay right away from any terminal:
 
-The plugin has no bar widget — it is summoned through the shell. Add a binding
-to `~/.config/hypr/bindings.lua`:
-
-```lua
-o.bind("SUPER + ALT + P", "Project manager", "omarchy-shell shell toggle io.github.anky209e.project-manager")
+```sh
+omarchy-shell shell toggle io.github.anky209e.project-manager
 ```
 
-For a global Resume shortcut, add this optional binding:
+### 2. Set keybinds in Omarchy
 
-```lua
-o.bind("SUPER + ALT + R", "Resume project", [[omarchy-shell shell summon io.github.anky209e.project-manager '{"resume":true}']])
-```
+This plugin has no bar widget — it opens as an overlay summoned through the
+Omarchy shell. Omarchy configures Hyprland keybindings in Lua at
+`~/.config/hypr/bindings.lua`.
 
-Then reload Hyprland (`hyprctl reload`). The same `toggle` command can be bound
-anywhere, run from a script, or invoked directly.
+1. Check existing bindings first so you avoid key conflicts:
 
-Optionally, give the overlay a stable layer namespace rule in
-`~/.config/hypr/looknfeel.lua` so it animates/rounds like the rest of the shell
-— the overlay uses the namespace `omarchy-project-manager`.
+   ```sh
+   omarchy menu keybindings --print
+   ```
+
+   `SUPER + ALT + P` and `SUPER + ALT + R` are unused by default in Omarchy.
+
+2. Add your shortcuts to `~/.config/hypr/bindings.lua`:
+
+   ```lua
+   -- Toggle the Project Manager overlay
+   o.bind("SUPER + ALT + P", "Project manager", { panel = "io.github.anky209e.project-manager" })
+
+   -- Optional: reopen the most recently used project immediately
+   o.bind("SUPER + ALT + R", "Resume project", [[omarchy-shell shell summon io.github.anky209e.project-manager '{"resume":true}']])
+
+   -- Optional: open pre-filtered to dirty git repositories
+   -- o.bind("SUPER + SHIFT + ALT + P", "Dirty projects", [[omarchy-shell shell summon io.github.anky209e.project-manager '{"filter":"@dirty"}']])
+   ```
+
+   (`{ panel = "io.github.anky209e.project-manager" }` delegates to
+   `omarchy-shell shell toggle io.github.anky209e.project-manager`.)
+
+   If you want to reuse a shortcut that Omarchy already binds (for example
+   `SUPER + CTRL + P`, which defaults to the Power menu), use `o.rebind(...)`
+   instead of `o.bind(...)`:
+
+   ```lua
+   o.rebind("SUPER + CTRL + P", "Project manager", { panel = "io.github.anky209e.project-manager" })
+   ```
+
+3. Reload and validate Hyprland configuration:
+
+   ```sh
+   hyprctl reload && hyprctl configerrors
+   ```
+
+   You should see no errors reported by `hyprctl configerrors`, and the new
+   shortcuts will appear in Omarchy's keybindings cheatsheet (`SUPER + K`).
+
+4. **(Optional) First-time plugin config** — Project Manager scans `~/Projects`
+   automatically with zero config. To add more roots or custom projects/editors,
+   open the overlay and press `Ctrl+,` to seed `~/.config/omarchy/project-manager.json`
+   from `config.example.json` and open it in your editor. You can also target the
+   layer namespace `omarchy-project-manager` in `~/.config/hypr/looknfeel.lua` if you
+   want custom layer animations or blur rules.
 
 ### Update
 
