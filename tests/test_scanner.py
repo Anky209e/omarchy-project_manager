@@ -243,6 +243,85 @@ class ScannerTests(unittest.TestCase):
         self.assertIn('pnpm run build', [t['name'] for t in by_path[str(pnpm_dir)]['tasks']])
         self.assertEqual([t['name'] for t in by_path[str(venv_py)]['tasks']], ['pytest (.venv)'])
 
+    def test_deno_discovery_bounds_large_manifests_and_caps_task_names(self):
+        oversized = self.root / 'deno-huge'
+        oversized.mkdir()
+        padding = 'x' * 70000
+        (oversized / 'deno.json').write_text(json.dumps({
+            'tasks': {'dev': 'deno run main.ts', 'note': padding}
+        }))
+        log = self.record_dependency_arguments()
+        huge_project = self.scan('--', oversized)['projects'][0]
+        self.assertEqual([t['name'] for t in huge_project['tasks']], ['deno test', 'deno check'])
+        jq_calls = [json.loads(line) for line in log.read_text().splitlines()
+                    if Path(json.loads(line)['argv'][0]).name == 'jq']
+        # No jq invocation should directly open the oversized manifest path.
+        self.assertFalse(any(str(oversized / 'deno.json') in call['argv'] for call in jq_calls))
+
+        bounded = self.root / 'deno-many'
+        bounded.mkdir()
+        tasks = {
+            '*': 'deno eval "1"',
+            'bad\ntask': 'deno eval "2"',
+            'k' * 150: 'deno eval "3"',
+        }
+        for idx in range(25):
+            tasks[f't{idx:02d}'] = f'deno eval "{idx}"'
+        (bounded / 'deno.json').write_text(json.dumps({'tasks': tasks}))
+        bounded_project = self.scan('--', bounded)['projects'][0]
+        names = [t['name'] for t in bounded_project['tasks']]
+        self.assertEqual(len(names), 8)
+        self.assertIn('deno task *', names)
+        self.assertTrue(all(len(name) <= 140 for name in names))
+        self.assertFalse(any('\n' in name for name in names))
+        self.assertFalse(any('k' * 150 in name for name in names))
+
+    def test_node_make_and_just_bound_oversized_manifests_and_long_names(self):
+        oversized_node = self.root / 'node-huge'
+        oversized_node.mkdir()
+        (oversized_node / 'package.json').write_text(json.dumps({
+            'scripts': {'dev': 'true', 'blob': 'x' * 70000}
+        }))
+        oversized_make = self.root / 'make-huge'
+        oversized_make.mkdir()
+        (oversized_make / 'Makefile').write_text('build:\n\ttrue\n# ' + ('a' * 70000) + '\n')
+
+        long_node = self.root / 'node-long'
+        long_node.mkdir()
+        (long_node / 'package.json').write_text(json.dumps({
+            'scripts': {'s' * 150: 'true', 'test': 'true'}
+        }))
+
+        result = self.scan('--', oversized_node, oversized_make, long_node)
+        by_path = {p['path']: p for p in result['projects']}
+        self.assertEqual([t['name'] for t in by_path[str(oversized_node)]['tasks']], ['Install dependencies'])
+        self.assertEqual([t['name'] for t in by_path[str(oversized_make)]['tasks']], ['make (default)'])
+        self.assertEqual([t['name'] for t in by_path[str(long_node)]['tasks']], ['Install dependencies', 'npm run test'])
+
+    def test_git_status_streams_branch_ahead_behind_and_dirty(self):
+        origin = self.root / 'origin.git'
+        self.git('init', '--bare', origin)
+        repo = self.root / 'repo'
+        self.git('init', repo)
+        self.git('-C', repo, 'config', 'user.name', 'Test')
+        self.git('-C', repo, 'config', 'user.email', 'test@example.com')
+        (repo / 'a.txt').write_text('one\n')
+        self.git('-C', repo, 'add', 'a.txt')
+        self.git('-C', repo, 'commit', '-m', 'init')
+        branch = self.git('-C', repo, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.strip()
+        self.git('-C', repo, 'remote', 'add', 'origin', str(origin))
+        self.git('-C', repo, 'push', '-u', 'origin', branch)
+        (repo / 'b.txt').write_text('two\n')
+        self.git('-C', repo, 'add', 'b.txt')
+        self.git('-C', repo, 'commit', '-m', 'ahead1')
+        for i in range(10):
+            (repo / f'dirty-{i}.txt').write_text('untracked\n')
+        git_info = self.scan('--', repo)['projects'][0]['git']
+        self.assertEqual(git_info['branch'], branch)
+        self.assertEqual(git_info['ahead'], 1)
+        self.assertEqual(git_info['behind'], 0)
+        self.assertTrue(git_info['dirty'])
+
 
 if __name__ == '__main__':
     unittest.main()

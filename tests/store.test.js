@@ -267,3 +267,17 @@ test('multi-root helpers, task terminal override, editor reset, and config comma
   const cfgCmd = Store.openConfigCommand('/home/test/.config/omarchy/project-manager.json', '/tmp/example.json', config, ['omarchy-launch-editor'])
   assert.ok(cfgCmd.argv.includes('omarchy-launch-editor'))
 })
+
+test('parseScan enforces output size limits and bounds tasks and task names', () => {
+  assert.equal(Store.parseScan('x'.repeat(2097153)), null)
+  const manyTasks = Array.from({length: 40}, (_, i) => ({
+    name: `task-${i}-\n` + 'n'.repeat(200),
+    command: `echo ${i}`
+  }))
+  const parsed = Store.parseScan(JSON.stringify({
+    projects: [{path: '/tmp/bounded', name: 'Demo\x1b[31m', tasks: manyTasks}]
+  }))
+  assert.equal(parsed.projects[0].tasks.length, 24)
+  assert.ok(parsed.projects[0].tasks.every(t => t.name.length <= 160 && !/[\x00-\x1f\x7f]/.test(t.name)))
+  assert.ok(!/[\x00-\x1f\x7f]/.test(parsed.projects[0].name))
+})

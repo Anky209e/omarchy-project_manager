@@ -155,6 +155,8 @@ Item {
   property string usagePath: root.stateDir + "/usage.json"
   property string preferencesPath: root.stateDir + "/preferences.json"
   property string scanCachePath: root.stateDir + "/scan-cache.json"
+  readonly property int maxScanBytes: 2097152
+  readonly property int maxProjectErrorBytes: 4096
 
   // Shares the [menu] surface tokens, so themes that style the menu also style
   // this overlay.
@@ -316,6 +318,7 @@ Item {
 
   function onScanFinished(raw) {
     root.scanFinished = true
+    if (typeof raw === "string" && raw.length > root.maxScanBytes) raw = ""
     var result = Store.parseScan(raw)
     if (!result) {
       root.setStatus(strings.t("status.scanFailed", "Scan failed"), true)
@@ -827,6 +830,7 @@ Item {
     onLoaded: {
       if (root.scannedOnce) return
       var cachedRaw = text()
+      if (!cachedRaw || cachedRaw.length > root.maxScanBytes) return
       var cached = Store.parseScan(cachedRaw)
       if (!cached) return
       root.lastScanRaw = cachedRaw
@@ -920,20 +924,37 @@ Item {
 
   Process {
     id: scanProc
-    stdout: StdioCollector {
-      id: scanOutput
-      waitForEnd: true
+    property string buffer: ""
+    property bool overflow: false
+    onStarted: {
+      buffer = ""
+      overflow = false
+    }
+    stdout: SplitParser {
+      onRead: function (line) {
+        if (scanProc.overflow) return
+        if (scanProc.buffer.length + line.length + 1 > root.maxScanBytes) {
+          scanProc.overflow = true
+          scanProc.buffer = ""
+          scanProc.signal(15)
+          return
+        }
+        scanProc.buffer += line + "\n"
+      }
     }
     stderr: SplitParser {
-      onRead: function (line) { console.log("project-manager: " + line) }
+      onRead: function (line) { console.log("project-manager: " + line.slice(0, 512)) }
     }
     onExited: function (code, status) {
+      var payload = (!scanProc.overflow && code === 0 && status === 0) ? scanProc.buffer : ""
+      scanProc.buffer = ""
+      scanProc.overflow = false
       root.scanning = false
       if (root.scanPending) {
         root.scanPending = false
         Qt.callLater(root.runScan)
       } else {
-        root.onScanFinished(code === 0 && status === 0 ? scanOutput.text : "")
+        root.onScanFinished(payload)
       }
     }
   }
@@ -942,15 +963,20 @@ Item {
     id: projectProc
     property string errorOutput: ""
     onStarted: errorOutput = ""
-    stderr: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: projectProc.errorOutput = text.trim()
+    stderr: SplitParser {
+      onRead: function (line) {
+        if (projectProc.errorOutput.length >= root.maxProjectErrorBytes) return
+        var clean = String(line).replace(/[\x00-\x1f\x7f]/g, "").trim()
+        if (!clean) return
+        var next = projectProc.errorOutput ? projectProc.errorOutput + "\n" + clean : clean
+        projectProc.errorOutput = next.slice(0, root.maxProjectErrorBytes)
+      }
     }
     onExited: function (exitCode, exitStatus) {
       if (exitCode === 0 && exitStatus === 0) {
         root.setStatus("")
         root.runScan()
-      } else root.setStatus(projectProc.errorOutput || "Project operation failed")
+      } else root.setStatus(projectProc.errorOutput.trim() || "Project operation failed")
     }
   }
 

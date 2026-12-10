@@ -17,6 +17,12 @@
 
 set -uo pipefail
 
+MAX_MANIFEST_BYTES=65536
+MAX_TASK_NAME_LEN=128
+MAX_TASKS_PER_PROJECT=24
+MAX_PROJECTS=500
+MAX_OUTPUT_BYTES=2097152
+
 depth=3
 exclude_csv="node_modules,.git,.venv,venv,__pycache__,dist,build,target,vendor,.cache,.next,.turbo,coverage"
 roots=()
@@ -123,7 +129,7 @@ if ((${#roots[@]})); then
 fi
 
 git_json() {
-  local p="$1" out branch ahead behind dirty key driver config_read=0
+  local p="$1" branch ahead behind dirty key driver config_read=0
   local -a status_config=(-c core.fsmonitor=false -c core.hooksPath=/dev/null)
   if ! git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     printf 'null'
@@ -149,16 +155,30 @@ git_json() {
     return 0
   fi
   # Keep gitlink changes visible without inspecting submodule worktrees.
-  out=$(git --no-optional-locks --no-lazy-fetch -C "$p" "${status_config[@]}" status \
-    --porcelain=v2 --branch --untracked-files=normal --ignore-submodules=dirty 2>/dev/null) || {
+  # Stream status into awk so huge dirty trees stay O(1) in memory.
+  local git_meta=""
+  git_meta=$(git --no-optional-locks --no-lazy-fetch -C "$p" "${status_config[@]}" status \
+    --porcelain=v2 --branch --untracked-files=normal --ignore-submodules=dirty 2>/dev/null |
+    awk '
+      BEGIN { branch=""; ahead=0; behind=0; dirty=0 }
+      /^# branch\.head / {
+        branch = substr($0, 15, 256)
+        gsub(/[\000-\037\177]/, "", branch)
+        next
+      }
+      /^# branch\.ab / {
+        if (match($0, /\+[0-9]+/)) ahead = substr($0, RSTART + 1, RLENGTH - 1) + 0
+        if (match($0, /-[0-9]+/)) behind = substr($0, RSTART + 1, RLENGTH - 1) + 0
+        next
+      }
+      /^#/ { next }
+      { dirty = 1 }
+      END { printf "%d\t%d\t%d\t%s\n", dirty, ahead, behind, branch }
+    ') || {
     printf 'null'
     return 0
   }
-  branch=$(sed -n 's/^# branch.head //p' <<<"$out" | head -n1)
-  ahead=$(sed -n 's/^# branch.ab +\([0-9]*\) -.*/\1/p' <<<"$out" | head -n1)
-  behind=$(sed -n 's/^# branch.ab .*-\([0-9]*\)$/\1/p' <<<"$out" | head -n1)
-  dirty=0
-  if [[ -n $out ]] && grep -qv '^#' <<<"$out"; then dirty=1; fi
+  IFS=$'\t' read -r dirty ahead behind branch <<<"$git_meta"
   # A configured remote can contain credentials. Feed it only through stdin,
   # never argv or the environment, and expose only a public repository URL.
   # Downstream jq invocations and browser launchers receive the sanitized value.
@@ -204,8 +224,22 @@ declare -a TYPES=()
 declare -a TASK_FIELDS=()
 
 task() {
-  TASK_FIELDS+=("$1" "$2" "${3:-}")
-  [[ -n ${3:-} ]] && NEEDED+=("$3")
+  ((${#TASK_FIELDS[@]} / 3 >= MAX_TASKS_PER_PROJECT)) && return 0
+  local tname="${1//$'\n'/ }" tcmd="$2" treq="${3:-}"
+  tname="${tname//$'\r'/}"
+  ((${#tname} > 160)) && tname="${tname:0:157}..."
+  TASK_FIELDS+=("$tname" "$tcmd" "$treq")
+  [[ -n $treq ]] && NEEDED+=("$treq")
+}
+
+# Copy up to MAX_MANIFEST_BYTES + 1 bytes once into $manifest_tmp; refuse empty
+# or oversized project manifests before any parser reads them.
+load_bounded_manifest() {
+  local file="$1" size=0
+  [[ -f $file && -r $file ]] || return 1
+  LC_ALL=C head -c "$((MAX_MANIFEST_BYTES + 1))" -- "$file" >"$manifest_tmp" 2>/dev/null || return 1
+  size=$(wc -c <"$manifest_tmp")
+  ((size > 0 && size <= MAX_MANIFEST_BYTES))
 }
 
 detect_types() {
@@ -226,18 +260,35 @@ detect_types() {
 }
 
 node_tasks() {
-  local d="$1" pm="" pkg_info="" pkg_mgr="" scripts="" s quoted i=0
+  local d="$1" pm="" pkg_mgr="" kind="" val="" s quoted i=0
+  local -a scripts=()
   if has "$d" bun.lockb || has "$d" bun.lock; then pm=bun
   elif has "$d" pnpm-lock.yaml; then pm=pnpm
   elif has "$d" yarn.lock; then pm=yarn
   elif has "$d" package-lock.json; then pm=npm
   fi
-  if [[ -f $d/package.json ]]; then
-    pkg_info=$(jq -r '(.packageManager // ""), ((.scripts // {}) | keys[]?)' "$d/package.json" 2>/dev/null || true)
-    if [[ -n $pkg_info ]]; then
-      pkg_mgr=$(head -n1 <<<"$pkg_info")
-      scripts=$(tail -n +2 <<<"$pkg_info")
-    fi
+  if load_bounded_manifest "$d/package.json"; then
+    while IFS=$'\t' read -r kind val; do
+      if [[ $kind == P && -z $pkg_mgr ]]; then
+        pkg_mgr="$val"
+      elif [[ $kind == T && -n $val && ${#scripts[@]} -lt 8 ]]; then
+        scripts+=("$val")
+      fi
+    done < <(jq -r --argjson max_name "$MAX_TASK_NAME_LEN" '
+      if type == "object" then
+        ((.packageManager // "") | if type == "string" and length > 0 and utf8bytelength <= 64 and (test("[\\x00-\\x1f\\x7f]") | not) then "P\t" + . else empty end),
+        (
+          ((.scripts // {}) | if type == "object" then . else {} end) as $scripts
+          | ["dev","start","build","test","lint","format","typecheck","check","serve","watch","preview"] as $prio
+          | [limit(8; $prio[] | . as $k | select(($scripts | has($k)) and ($scripts[$k] != null)))] as $pkeys
+          | limit(8;
+              $pkeys[],
+              ($scripts | keys_unsorted[] | select(type == "string" and length > 0 and utf8bytelength <= $max_name and (test("[\\x00-\\x1f\\x7f]") | not) and (. as $k | ($pkeys | index($k)) == null)))
+            )
+          | "T\t" + .
+        )
+      else empty end
+    ' "$manifest_tmp" 2>/dev/null || true)
   fi
   if [[ -z $pm ]]; then
     case "${pkg_mgr%%@*}" in
@@ -246,15 +297,8 @@ node_tasks() {
     esac
   fi
   task "Install dependencies" "$pm install" "$pm"
-  [[ -n $scripts ]] || return 0
-  local ordered=() prio="dev start build test lint format typecheck check serve watch preview"
-  for s in $prio; do grep -qxF "$s" <<<"$scripts" && ordered+=("$s"); done
-  while IFS= read -r s; do
+  for s in "${scripts[@]:-}"; do
     [[ -n $s ]] || continue
-    [[ " ${ordered[*]:-} " == *" $s "* ]] && continue
-    ordered+=("$s")
-  done <<<"$scripts"
-  for s in "${ordered[@]}"; do
     ((i >= 8)) && break
     printf -v quoted '%q' "$s"
     task "$pm run $s" "$pm run -- $quoted" "$pm"
@@ -263,17 +307,29 @@ node_tasks() {
 }
 
 deno_tasks() {
-  local d="$1" f="" tasks="" t quoted i=0
-  for f in deno.json deno.jsonc; do [[ -f $d/$f ]] && break; done
-  if [[ -f ${d:-}/$f ]]; then
-    tasks=$(jq -r '(.tasks // {}) | keys[]?' "$d/$f" 2>/dev/null || true)
-  fi
-  for t in $tasks; do
-    ((i >= 8)) && break
-    printf -v quoted '%q' "$t"
-    task "deno task $t" "deno task -- $quoted" deno
-    ((i++))
+  local d="$1" f="" manifest="" t quoted i=0
+  for f in deno.json deno.jsonc; do
+    if [[ -f $d/$f ]]; then
+      manifest="$d/$f"
+      break
+    fi
   done
+  if [[ -n $manifest ]] && load_bounded_manifest "$manifest"; then
+    while IFS= read -r t; do
+      [[ -n $t ]] || continue
+      ((i >= 8)) && break
+      printf -v quoted '%q' "$t"
+      task "deno task $t" "deno task -- $quoted" deno
+      ((i++))
+    done < <(jq -r --argjson max_name "$MAX_TASK_NAME_LEN" '
+      if type == "object" then
+        limit(8;
+          ((.tasks // {}) | if type == "object" then keys_unsorted[] else empty end
+          | select(type == "string" and length > 0 and utf8bytelength <= $max_name and (test("[\\x00-\\x1f\\x7f]") | not)))
+        )
+      else empty end
+    ' "$manifest_tmp" 2>/dev/null || true)
+  fi
   if ((i == 0)); then
     task "deno test" "deno test" deno
     task "deno check" "deno check" deno
@@ -281,35 +337,54 @@ deno_tasks() {
 }
 
 make_tasks() {
-  local d="$1" t i=0
+  local d="$1" t quoted i=0
   task "make (default)" "make" make
+  load_bounded_manifest "$d/Makefile" || return 0
   while IFS= read -r t; do
     [[ -n $t ]] || continue
     ((i >= 6)) && break
-    task "make $t" "make $t" make
+    printf -v quoted '%q' "$t"
+    task "make $t" "make -- $quoted" make
     ((i++))
-  done < <(grep -oE '^[a-zA-Z0-9][a-zA-Z0-9_.-]*:' "$d/Makefile" 2>/dev/null | sed 's/:$//' | sort -u)
+  done < <(awk -v max_len="$MAX_TASK_NAME_LEN" '
+    /^[a-zA-Z0-9][a-zA-Z0-9_.-]*:/ {
+      sub(/:.*/, "")
+      if (length($0) > 0 && length($0) <= max_len && !seen[$0]++) {
+        print
+        if (++count >= 64) exit
+      }
+    }
+  ' "$manifest_tmp" 2>/dev/null | sort | head -n 6)
 }
 
 just_tasks() {
-  local d="$1" f t i=0
-  for f in justfile Justfile .justfile; do [[ -f $d/$f ]] && break; done
-  [[ -f ${d:-}/$f ]] || return 0
+  local d="$1" f="" manifest="" t quoted i=0
+  for f in justfile Justfile .justfile; do
+    if [[ -f $d/$f ]]; then
+      manifest="$d/$f"
+      break
+    fi
+  done
+  [[ -n $manifest ]] && load_bounded_manifest "$manifest" || return 0
   while IFS= read -r t; do
     [[ -n $t ]] || continue
     ((i >= 8)) && break
-    task "just $t" "just $t" just
+    printf -v quoted '%q' "$t"
+    task "just $t" "just -- $quoted" just
     ((i++))
-  done < <(awk '
+  done < <(awk -v max_len="$MAX_TASK_NAME_LEN" '
     # Only parameterless recipe headers can run without prompting for arguments.
     # In particular, assignments (:=) and directives are not recipes.
     /^@?[a-zA-Z_][a-zA-Z0-9_-]*[[:blank:]]*:/ {
       if ($0 ~ /^[^:]*:=/) next
       sub(/^@/, "")
       sub(/[[:blank:]]*:.*/, "")
-      print
+      if (length($0) > 0 && length($0) <= max_len && !seen[$0]++) {
+        print
+        if (++count >= 64) exit
+      }
     }
-  ' "$d/$f" 2>/dev/null | sort -u)
+  ' "$manifest_tmp" 2>/dev/null | sort | head -n 8)
 }
 
 detect_tasks() {
@@ -355,10 +430,15 @@ detect_tasks() {
 }
 
 tmp=$(mktemp) || exit 1
-trap 'rm -f "$tmp"' EXIT
+manifest_tmp=$(mktemp) || { rm -f "$tmp"; exit 1; }
+out_tmp=$(mktemp) || { rm -f "$tmp" "$manifest_tmp"; exit 1; }
+trap 'rm -f "$tmp" "$manifest_tmp" "$out_tmp"' EXIT
 
+project_count=0
 while IFS= read -r -d '' real; do
   [[ -n $real ]] || continue
+  ((project_count >= MAX_PROJECTS)) && break
+  ((project_count++))
   git=$(git_json "$real")
   godot=false
   [[ -f $real/project.godot ]] && godot=true
@@ -408,4 +488,10 @@ else
 fi
 
 jq -s --argjson available "$avail_json" \
-  '{projects: ., availableCommands: $available}' "$tmp"
+  '{projects: ., availableCommands: $available}' "$tmp" >"$out_tmp" || exit 1
+out_size=$(wc -c <"$out_tmp")
+if ((out_size > MAX_OUTPUT_BYTES)); then
+  printf 'project-manager: scan output exceeds %d bytes\n' "$MAX_OUTPUT_BYTES" >&2
+  exit 1
+fi
+cat "$out_tmp"

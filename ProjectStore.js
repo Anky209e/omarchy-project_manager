@@ -211,10 +211,20 @@ function scanArgs(config, scriptPath, home) {
   return args
 }
 
+var MAX_SCAN_BYTES = 2097152
+var MAX_SCAN_PROJECTS = 500
+var MAX_SCAN_TASKS = 24
+var MAX_TASK_NAME_LEN = 160
+
+function cleanControlText(value, maxLen) {
+  var s = String(value || "").replace(/[\x00-\x1f\x7f]/g, "")
+  return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s
+}
+
 function normalizeGit(git) {
   if (!isObject(git)) return null
   return {
-    branch: String(git.branch || ""),
+    branch: cleanControlText(git.branch, 256),
     dirty: !!git.dirty,
     ahead: Number(git.ahead || 0) || 0,
     behind: Number(git.behind || 0) || 0,
@@ -225,13 +235,15 @@ function normalizeGit(git) {
 function normalizeScanTasks(tasks) {
   var out = []
   if (!Array.isArray(tasks)) return out
-  for (var i = 0; i < tasks.length; i++) {
+  for (var i = 0; i < tasks.length && out.length < MAX_SCAN_TASKS; i++) {
     var t = tasks[i]
     if (!isObject(t) || !t.name || !t.command) continue
+    var cleanName = cleanControlText(t.name, MAX_TASK_NAME_LEN).trim()
+    if (!cleanName) continue
     out.push({
-      name: String(t.name),
-      command: String(t.command),
-      requires: String(t.requires || "")
+      name: cleanName,
+      command: String(t.command).slice(0, 512),
+      requires: cleanControlText(t.requires, 128)
     })
   }
   return out
@@ -239,26 +251,29 @@ function normalizeScanTasks(tasks) {
 
 function parseScan(raw) {
   try {
-    var data = JSON.parse(String(raw || ""))
+    var text = String(raw || "")
+    if (!text || text.length > MAX_SCAN_BYTES) return null
+    var data = JSON.parse(text)
     if (!isObject(data)) return null
     var projects = []
     var list = Array.isArray(data.projects) ? data.projects : []
-    for (var i = 0; i < list.length; i++) {
+    var count = Math.min(list.length, MAX_SCAN_PROJECTS)
+    for (var i = 0; i < count; i++) {
       var p = list[i]
       if (!isObject(p) || !p.path) continue
       projects.push({
-        name: String(p.name || basename(p.path)),
+        name: cleanControlText(p.name || basename(p.path), 160),
         path: String(p.path),
-        aliases: Array.isArray(p.aliases) ? p.aliases.map(String) : [],
+        aliases: Array.isArray(p.aliases) ? p.aliases.slice(0, 16).map(String) : [],
         git: normalizeGit(p.git),
         godot: p.godot === true,
-        types: Array.isArray(p.types) ? p.types.map(String) : [],
+        types: Array.isArray(p.types) ? p.types.slice(0, 16).map(String) : [],
         tasks: normalizeScanTasks(p.tasks)
       })
     }
     return {
       projects: projects,
-      availableCommands: Array.isArray(data.availableCommands) ? data.availableCommands.map(String) : []
+      availableCommands: Array.isArray(data.availableCommands) ? data.availableCommands.slice(0, 256).map(String) : []
     }
   } catch (e) {
     return null
