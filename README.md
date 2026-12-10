@@ -164,17 +164,32 @@ cd ~/Projects/omarchy-project_manager
 omarchy plugin validate .
 ```
 
-For an isolated development copy, place these source files in a separate test
-plugin directory and use a separate plugin ID. Omarchy validation rejects
-symlinks inside plugin folders, so development symlinks are not part of the
-supported installation path. After updating the installed plugin, restart the
-shell to load the kept overlay instance:
+To test your working copy live in the Omarchy shell via symlink (backing up any
+existing installation and restoring it on `unlink`):
 
 ```sh
-omarchy restart shell
+./scripts/dev-link.sh link     # symlink into ~/.config/omarchy/plugins, enable & reload
+./scripts/dev-link.sh reload   # validate and hot-reload edits in the running shell
+./scripts/dev-link.sh toggle   # summon/hide the overlay to test interactively
+./scripts/dev-link.sh unlink   # remove symlink and restore any backed-up install
 ```
 
-Run the regression checks from the repository root:
+> Note: `omarchy plugin validate` rejects symlinks *inside* a plugin folder (so
+> never commit or place symlinks inside the repo), whereas symlinking the
+> top-level plugin folder with `dev-link.sh` lets Omarchy's registry scan and
+> reload your working tree cleanly. After changing a `keepLoaded` plugin without
+> `dev-link.sh reload`, run `omarchy restart shell` (or `omarchy-shell shell reloadPlugins`).
+
+Run all local checks in one command before pushing:
+
+```sh
+./scripts/check-local.sh
+```
+
+Or pass `--quick` for fast unit/syntax checks only, `--screenshots /tmp/project-manager-preview`
+to inspect rendered UI states, or `--write-dist` to refresh `dist/`.
+
+Individual regression checks from the repository root:
 
 ```sh
 python3 -m unittest discover -s tests
@@ -209,9 +224,10 @@ and compositor focus still need an interactive check.
 | `Right` / `Tab` | Focus the action list |
 | `Left` / `Shift+Tab` | Back to the project list |
 | `Enter` | Open the highlighted action (default: editor) |
-| `Shift+Enter` | Open a terminal in the project |
+| `Shift+Enter` | Open a terminal in the project (or run highlighted task in terminal) |
 | `Alt+Enter` | Open the file manager |
 | `Ctrl+E` | Cycle and remember the editor for the current project |
+| `Ctrl+Shift+E` | Open the editor picker (or reset to default) |
 | `Ctrl+P` | Pin or unpin the current project |
 | `Ctrl+U` | Resume the most recently used project in its saved editor |
 | `Ctrl+W` | Open the workspace or choose its startup tasks on first use |
@@ -223,13 +239,17 @@ and compositor focus still need an interactive check.
 | `Ctrl+G` | Open the repository in the browser |
 | `Ctrl+Shift+G` | Open the repo in lazygit |
 | `Ctrl+Y` | Copy the project path |
-| `Ctrl+N` | New project (name prompt) |
-| `Ctrl+L` | Clone a repository (URL prompt) |
+| `Ctrl+N` | New project (name prompt, with destination root picker if multiple roots) |
+| `Ctrl+L` | Clone a repository (live output in task console) |
 | `Ctrl+R` | Rescan projects |
+| `Ctrl+,` | Open `~/.config/omarchy/project-manager.json` in your editor |
 | `Ctrl+1`..`Ctrl+9` | Run the nth task |
 | `PageUp` / `PageDown`, `Home` / `End` | Jump within the list |
 | `Esc` | Clear the filter, then leave the actions, then close |
 | mouse | Hover/click select; double-click opens the default action |
+
+Filter tokens: `@dirty`, `@pinned`, `@git`, `group:<name>`, and `type:<name>` can be
+combined with fuzzy search terms (e.g. `@dirty api`).
 
 ## Configuration
 

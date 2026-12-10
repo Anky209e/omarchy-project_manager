@@ -144,6 +144,7 @@ ShellRoot {
           harness.restored.setFilter("no-matching-project")
           harness.require(harness.restored.focusArea === "projects", "Filtering did not focus project list")
           harness.require(harness.restored.displayProjects.length === 0, "Empty search failed")
+          harness.require(harness.restored.emptyActions.length >= 5, "Empty search quick actions missing")
           harness.restored.openPrompt("new-project", "New project name")
           harness.capture("empty-prompt")
           harness.stage = 9
@@ -163,6 +164,7 @@ ShellRoot {
           harness.require(harness.restored.promptText === " name", "Prompt editing did not update the value")
           harness.restored.closePrompt()
           harness.require(harness.restored.mode === "list", "Prompt did not return to projects")
+          harness.require(window.activeFocusItem !== input, "Focus stayed trapped on hidden promptInput")
           harness.restored.setFilter("Second project")
           harness.restored.runActionById("set-group")
           harness.require(harness.restored.promptOptions.length === 1

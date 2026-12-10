@@ -55,7 +55,7 @@ Item {
         id: backButton
         objectName: "backButton"
         text: "Back · Esc"
-        foreground: taskView.foreground; accent: taskView.accent
+        foreground: taskView.foreground; background: taskView.background; accent: taskView.accent
         fontFamily: taskView.fontFamily; pixelSize: taskView.captionSize
         radius: taskView.cornerRadius
         onClicked: taskView.backRequested()
@@ -74,36 +74,53 @@ Item {
     Row {
       width: parent.width
       spacing: taskView.spacing
-      Text {
-        width: Math.max(0, parent.width - cancelButton.width - retryButton.width - copyButton.width - parent.spacing * 3)
+      Rectangle {
+        id: statusPill
         anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: {
-          var state = taskView.runner.state
-          if (state === "running") return "● Running"
-          if (state === "cancelling") return "Stopping task…"
-          if (state === "cancelled") return "Cancelled"
-          if (state === "idle") return "No task yet"
-          var seconds = Math.max(0, (taskView.runner.finishedAt - taskView.runner.startedAt) / 1000).toFixed(1)
-          return (state === "succeeded" ? "Completed" : "Failed") + " · exit " + taskView.runner.exitCode + " · " + seconds + "s"
-        }
+        width: statusLabel.implicitWidth + 16
+        height: statusLabel.implicitHeight + 8
+        radius: taskView.cornerRadius
         color: {
           var state = taskView.runner.state
           if (state === "failed") return taskView.urgent
-          if (state === "cancelled" || state === "cancelling" || state === "idle")
-            return Qt.rgba(taskView.foreground.r, taskView.foreground.g, taskView.foreground.b, 0.72)
-          return taskView.accent
+          if (state === "running" || state === "succeeded") return taskView.accent
+          return taskView.surface
         }
-        font.family: taskView.fontFamily
-        font.pixelSize: taskView.captionSize
-        elide: Text.ElideRight
+        border.width: 1
+        border.color: taskView.runner.state === "failed" ? taskView.urgent : taskView.divider
+        Text {
+          id: statusLabel
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: {
+            var state = taskView.runner.state
+            if (state === "running") return "● RUNNING"
+            if (state === "cancelling") return "STOPPING…"
+            if (state === "cancelled") return "CANCELLED"
+            if (state === "idle") return "IDLE"
+            var seconds = Math.max(0, (taskView.runner.finishedAt - taskView.runner.startedAt) / 1000).toFixed(1)
+            return (state === "succeeded" ? "DONE" : "FAILED") + " · exit " + taskView.runner.exitCode + " · " + seconds + "s"
+          }
+          color: {
+            var state = taskView.runner.state
+            if (state === "failed" || state === "running" || state === "succeeded") return taskView.background
+            return taskView.foreground
+          }
+          font.family: taskView.fontFamily
+          font.pixelSize: taskView.captionSize
+          font.weight: Font.Bold
+        }
+      }
+      Item {
+        width: Math.max(0, parent.width - statusPill.width - cancelButton.width - retryButton.width - copyButton.width - parent.spacing * 4)
+        height: 1
       }
       OverlayButton {
         id: cancelButton
         objectName: "cancelButton"
         text: "Stop · Ctrl X"
         enabled: taskView.runner.state === "running"
-        foreground: taskView.foreground; accent: taskView.urgent
+        foreground: taskView.foreground; background: taskView.background; accent: taskView.urgent
         fontFamily: taskView.fontFamily; pixelSize: taskView.captionSize
         radius: taskView.cornerRadius
         onClicked: taskView.runner.cancel()
@@ -113,7 +130,7 @@ Item {
         objectName: "retryButton"
         text: "Rerun · Ctrl Enter"
         enabled: !taskView.runner.busy && taskView.runner.command.length > 0
-        foreground: taskView.foreground; accent: taskView.accent
+        foreground: taskView.foreground; background: taskView.background; accent: taskView.accent
         fontFamily: taskView.fontFamily; pixelSize: taskView.captionSize
         radius: taskView.cornerRadius
         onClicked: { taskView.followOutput = true; taskView.runner.rerun() }
@@ -123,7 +140,7 @@ Item {
         objectName: "copyOutputButton"
         text: "Copy output"
         enabled: taskView.canCopy && taskView.runner.output.length > 0
-        foreground: taskView.foreground; accent: taskView.accent
+        foreground: taskView.foreground; background: taskView.background; accent: taskView.accent
         fontFamily: taskView.fontFamily; pixelSize: taskView.captionSize
         radius: taskView.cornerRadius
         onClicked: taskView.copyRequested(taskView.runner.output)
@@ -183,7 +200,7 @@ Item {
         anchors.margins: taskView.spacing
         visible: !taskView.followOutput
         text: "Follow output ↓"
-        foreground: taskView.foreground; accent: taskView.accent
+        foreground: taskView.foreground; background: taskView.background; accent: taskView.accent
         fontFamily: taskView.fontFamily; pixelSize: taskView.captionSize
         radius: taskView.cornerRadius
         onClicked: {

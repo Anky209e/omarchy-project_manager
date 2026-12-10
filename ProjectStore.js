@@ -35,8 +35,6 @@ function defaultConfig() {
     defaultEditor: "omarchy",
     // 0 = auto (scale by screen height); otherwise a fixed multiplier.
     scale: 0,
-    // Run project tasks in a terminal window so their output is visible.
-    tasksInTerminal: true,
     taskMode: "managed",
     discovery: {
       enabled: true,
@@ -169,7 +167,6 @@ function normalizeConfig(raw, home) {
     version: 1,
     defaultEditor: base.defaultEditor,
     scale: 0,
-    tasksInTerminal: parsed.tasksInTerminal === undefined ? base.tasksInTerminal : !!parsed.tasksInTerminal,
     taskMode: ["managed", "terminal", "background"].indexOf(parsed.taskMode) >= 0
       ? parsed.taskMode : (parsed.tasksInTerminal === undefined ? "managed"
         : (parsed.tasksInTerminal ? "terminal" : "background")),
@@ -273,6 +270,7 @@ function parseScan(raw) {
 var TYPE_META = {
   godot: { icon: "\ue65f", label: "Godot" },
   node: { icon: "\ue718", label: "Node" },
+  deno: { icon: "\uf121", label: "Deno" },
   rust: { icon: "\ue7a8", label: "Rust" },
   go: { icon: "\ue626", label: "Go" },
   python: { icon: "\ue73c", label: "Python" },
@@ -460,13 +458,71 @@ function projectMatchScore(p, query) {
   return best
 }
 
+function parseFilterQuery(query) {
+  var tokens = String(query || "").trim().split(/\s+/).filter(function (t) { return t.length > 0 })
+  var filters = { dirty: false, pinned: false, git: false, groups: [], types: [] }
+  var words = []
+  for (var i = 0; i < tokens.length; i++) {
+    var tok = tokens[i]
+    var low = tok.toLowerCase()
+    if (low === "@dirty") filters.dirty = true
+    else if (low === "@pinned") filters.pinned = true
+    else if (low === "@git") filters.git = true
+    else if (low.indexOf("group:") === 0 && tok.length > 6) filters.groups.push(low.slice(6))
+    else if (low.indexOf("type:") === 0 && tok.length > 5) filters.types.push(low.slice(5))
+    else words.push(tok)
+  }
+  return { filters: filters, text: words.join(" ") }
+}
+
+function matchesFilterTokens(p, filters) {
+  if (filters.dirty && !(p.git && p.git.dirty)) return false
+  if (filters.pinned && !p.pinned) return false
+  if (filters.git && !p.git) return false
+  for (var i = 0; i < filters.groups.length; i++) {
+    if (String(p.group || "").toLowerCase().indexOf(filters.groups[i]) < 0) return false
+  }
+  for (var j = 0; j < filters.types.length; j++) {
+    var want = filters.types[j]
+    var hasType = (p.types || []).some(function (t) { return String(t).toLowerCase().indexOf(want) >= 0 })
+    if (!hasType) return false
+  }
+  return true
+}
+
+function hasFilterToken(query, token) {
+  var want = String(token || "").toLowerCase()
+  var tokens = String(query || "").trim().split(/\s+/)
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i].toLowerCase() === want) return true
+  }
+  return false
+}
+
+function toggleFilterToken(query, token) {
+  var want = String(token || "").trim()
+  if (!want) return String(query || "")
+  var low = want.toLowerCase()
+  var tokens = String(query || "").trim().split(/\s+/).filter(function (t) { return t.length > 0 })
+  var kept = []
+  var removed = false
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i].toLowerCase() === low) { removed = true; continue }
+    kept.push(tokens[i])
+  }
+  if (!removed) kept.push(want)
+  return kept.join(" ")
+}
+
 function filterProjects(projects, query) {
   var list = Array.isArray(projects) ? projects : []
   var q = String(query || "").trim()
   if (!q) return list.slice()
+  var parsed = parseFilterQuery(q)
   var scored = []
   for (var i = 0; i < list.length; i++) {
-    var s = projectMatchScore(list[i], q)
+    if (!matchesFilterTokens(list[i], parsed.filters)) continue
+    var s = parsed.text ? projectMatchScore(list[i], parsed.text) : 1
     if (s > 0) scored.push({ p: list[i], s: s })
   }
   scored.sort(function (a, b) {
@@ -813,7 +869,7 @@ function workspacePlan(project, config, available, editorAction) {
 // Returns { argv: [...] } for direct execution or { shell: "..." } for a
 // string that must run under a shell, or { managed: {...} } for the task runner.
 // null means "nothing to run".
-function commandFor(action, project, config) {
+function commandFor(action, project, config, forceMode) {
   if (!action) return null
   var path = project ? project.path : ""
 
@@ -853,7 +909,7 @@ function commandFor(action, project, config) {
   if (action.kind === "task") {
     if (!action.command) return null
     var cmd = "cd " + shellQuote(path) + " && " + action.command
-    var mode = config && config.taskMode ? config.taskMode : "managed"
+    var mode = forceMode || (config && config.taskMode ? config.taskMode : "managed")
     if (mode === "managed") return { managed: { path: path, command: action.command,
       label: action.label, projectName: project.name } }
     if (mode === "background") return { shell: cmd }
@@ -878,10 +934,23 @@ function terminalArgv(dir, command, appId) {
 
 // --------------------------------------------------------- clone / create
 
+function configuredRoots(config, home) {
+  var raw = (config && config.discovery && config.discovery.roots) || []
+  var out = []
+  var seen = {}
+  for (var i = 0; i < raw.length; i++) {
+    var expanded = expandPath(raw[i], home)
+    var key = pathKey(expanded)
+    if (!expanded || seen[key]) continue
+    seen[key] = true
+    out.push(expanded)
+  }
+  if (out.length === 0) out.push(expandPath("~/Projects", home))
+  return out
+}
+
 function defaultRoot(config, home) {
-  var roots = (config && config.discovery && config.discovery.roots) || []
-  if (roots.length > 0) return expandPath(roots[0], home)
-  return expandPath("~/Projects", home)
+  return configuredRoots(config, home)[0]
 }
 
 function sanitizeProjectName(name) {
@@ -890,26 +959,43 @@ function sanitizeProjectName(name) {
   return n
 }
 
-function cloneCommand(config, home, url) {
+function cloneCommand(config, home, url, targetRoot) {
   var u = String(url || "").trim()
   if (/[\x00-\x1f\x7f]/.test(u) || !/^(https?:\/\/|git@|ssh:\/\/|git:\/\/|file:\/\/|\/)/.test(u)) return null
-  var root = defaultRoot(config, home)
-  return { argv: [
-    "bash", "-lc",
-    'mkdir -p -- "$1" && cd -- "$1" && GIT_TERMINAL_PROMPT=0 git clone -- "$2"',
-    "project-manager", root, u
-  ] }
+  var root = targetRoot ? expandPath(targetRoot, home) : defaultRoot(config, home)
+  var cmd = 'mkdir -p -- "$1" && cd -- "$1" && GIT_TERMINAL_PROMPT=0 git clone -- "$2"'
+  return {
+    argv: ["bash", "-lc", cmd, "project-manager", root, u],
+    managed: {
+      path: root,
+      command: "mkdir -p -- " + shellQuote(root) + " && GIT_TERMINAL_PROMPT=0 git clone --progress -- " + shellQuote(u),
+      label: "Clone repository",
+      projectName: root
+    }
+  }
 }
 
-function newProjectCommand(config, home, name) {
+function newProjectCommand(config, home, name, targetRoot) {
   var n = sanitizeProjectName(name)
   if (!n) return null
-  var root = defaultRoot(config, home)
+  var root = targetRoot ? expandPath(targetRoot, home) : defaultRoot(config, home)
   var dir = root.replace(/\/+$/, "") + "/" + n
   var command = 'mkdir -p -- "$1" || exit; '
     + 'if [[ -e "$2" || -L "$2" ]]; then echo "Project already exists" >&2; exit 1; fi; '
     + 'mkdir -- "$2" && git -C "$2" init'
   return { argv: ["bash", "-c", command, "project-manager", root, dir], path: dir }
+}
+
+function openConfigCommand(configPath, examplePath, config, available) {
+  var cfg = config || defaultConfig()
+  var editorId = cfg.defaultEditor
+  var avail = availableEditors(cfg, available)
+  if (avail.indexOf(editorId) < 0) editorId = avail[0] || ""
+  var editor = editorId ? cfg.editors[editorId] : null
+  if (!editor) return null
+  var openArgv = commandFor({ kind: "editor-" + editor.kind, editorId: editorId }, { path: configPath }, cfg).argv
+  var seed = 'mkdir -p -- "$(dirname "$1")"; if [[ ! -e "$1" && -f "$2" ]]; then cp -- "$2" "$1"; fi; exec "${@:3}"'
+  return { argv: ["bash", "-c", seed, "project-manager", configPath, examplePath || ""].concat(openArgv) }
 }
 
 // ---------------------------------------------------------- preferences
@@ -1012,6 +1098,8 @@ if (typeof module !== "undefined") {
     rankProjects: rankProjects,
     frecencyScore: frecencyScore,
     filterProjects: filterProjects,
+    hasFilterToken: hasFilterToken,
+    toggleFilterToken: toggleFilterToken,
     gitSummary: gitSummary,
     remoteToWebUrl: remoteToWebUrl,
     projectRow: projectRow,
@@ -1027,10 +1115,12 @@ if (typeof module !== "undefined") {
     actionsFor: actionsFor,
     commandFor: commandFor,
     terminalArgv: terminalArgv,
+    configuredRoots: configuredRoots,
     defaultRoot: defaultRoot,
     sanitizeProjectName: sanitizeProjectName,
     cloneCommand: cloneCommand,
     newProjectCommand: newProjectCommand,
+    openConfigCommand: openConfigCommand,
     parseUsage: parseUsage,
     recordUsage: recordUsage
   }

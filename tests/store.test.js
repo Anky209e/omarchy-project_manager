@@ -236,4 +236,34 @@ test('rankProjects respects usage recorded under project aliases and rejects con
   const clone = Store.cloneCommand({}, '/home/test', 'https://example.com/repo.git')
   assert.equal(clone.argv.at(-1), 'https://example.com/repo.git')
   assert.ok(clone.argv.join(' ').includes('GIT_TERMINAL_PROMPT=0'))
+  assert.ok(clone.managed && clone.managed.command.includes('git clone --progress'))
+})
+
+test('filterProjects supports @dirty, @pinned, @git, group:, and type: tokens', () => {
+  const projects = [
+    {name: 'Alpha', path: '/a', pinned: true, group: 'Work', types: ['rust'], git: {branch: 'main', dirty: true}},
+    {name: 'Beta', path: '/b', pinned: false, group: 'Personal', types: ['node'], git: {branch: 'dev', dirty: false}},
+    {name: 'Gamma', path: '/c', pinned: false, group: '', types: ['python'], git: null}
+  ]
+  assert.deepEqual(Store.filterProjects(projects, '@dirty').map(p => p.name), ['Alpha'])
+  assert.deepEqual(Store.filterProjects(projects, '@pinned').map(p => p.name), ['Alpha'])
+  assert.deepEqual(Store.filterProjects(projects, '@git').map(p => p.name), ['Alpha', 'Beta'])
+  assert.deepEqual(Store.filterProjects(projects, 'group:work').map(p => p.name), ['Alpha'])
+  assert.deepEqual(Store.filterProjects(projects, 'type:node dev').map(p => p.name), ['Beta'])
+  assert.equal(Store.hasFilterToken('@dirty api', '@DIRTY'), true)
+  assert.equal(Store.toggleFilterToken('api', '@dirty'), 'api @dirty')
+  assert.equal(Store.toggleFilterToken('api @dirty', '@dirty'), 'api')
+})
+
+test('multi-root helpers, task terminal override, editor reset, and config command work', () => {
+  const config = Store.normalizeConfig({discovery: {roots: ['~/Code', '~/Code/', '~/Work']}}, '/home/test')
+  assert.deepEqual(Store.configuredRoots(config, '/home/test'), ['/home/test/Code', '/home/test/Work'])
+  const created = Store.newProjectCommand(config, '/home/test', 'app', '/home/test/Work')
+  assert.equal(created.path, '/home/test/Work/app')
+  const taskCmd = Store.commandFor({kind: 'task', command: 'echo hi', label: 'Echo'}, {path: '/a', name: 'A'}, config, 'terminal')
+  assert.ok(taskCmd.argv.includes('xdg-terminal-exec'))
+  const clearedEditor = Store.updatePreference({version: 1, projects: {'/a': {editor: 'nvim'}}}, '/a', 'editor', '')
+  assert.equal(Store.applyPreferences([{path: '/a', editor: '', godot: false}], clearedEditor, config, [])[0].editorId, 'omarchy')
+  const cfgCmd = Store.openConfigCommand('/home/test/.config/omarchy/project-manager.json', '/tmp/example.json', config, ['omarchy-launch-editor'])
+  assert.ok(cfgCmd.argv.includes('omarchy-launch-editor'))
 })

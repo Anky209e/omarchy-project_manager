@@ -220,6 +220,29 @@ class ScannerTests(unittest.TestCase):
             result = self.scan('--', node_dir)
             self.assertIn('bun run dev', [t['name'] for t in result['projects'][0]['tasks']])
 
+    def test_detects_deno_packagemanager_and_venv_pytest(self):
+        deno_dir = self.root / 'deno-app'
+        deno_dir.mkdir()
+        (deno_dir / 'deno.json').write_text('{"tasks":{"dev":"deno run main.ts"}}')
+
+        pnpm_dir = self.root / 'pnpm-app'
+        pnpm_dir.mkdir()
+        (pnpm_dir / 'package.json').write_text('{"packageManager":"pnpm@9.0.0","scripts":{"build":"true"}}')
+
+        venv_py = self.root / 'venv-py'
+        (venv_py / '.venv' / 'bin').mkdir(parents=True)
+        (venv_py / 'pyproject.toml').write_text('[project]\nname="v"\n')
+        venv_pytest = venv_py / '.venv' / 'bin' / 'pytest'
+        venv_pytest.write_text('#!/bin/sh\nexit 0\n')
+        venv_pytest.chmod(0o755)
+
+        result = self.scan('--', deno_dir, pnpm_dir, venv_py)
+        by_path = {p['path']: p for p in result['projects']}
+        self.assertIn('deno', by_path[str(deno_dir)]['types'])
+        self.assertIn('deno task dev', [t['name'] for t in by_path[str(deno_dir)]['tasks']])
+        self.assertIn('pnpm run build', [t['name'] for t in by_path[str(pnpm_dir)]['tasks']])
+        self.assertEqual([t['name'] for t in by_path[str(venv_py)]['tasks']], ['pytest (.venv)'])
+
 
 if __name__ == '__main__':
     unittest.main()

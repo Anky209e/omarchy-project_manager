@@ -11,46 +11,52 @@ ListView {
   property color selectedBackground: "#334455"
   property color selectionBorder: "#88aaff"
   property color hoverBackground: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.07)
+  property color divider: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.20)
   property color selectedText: "#ffffff"
   property color accent: "#88aaff"
   property string fontFamily: "sans-serif"
   property int bodySize: 14
   property int captionSize: 12
-  property int rowHeight: 36
+  property int rowHeight: 32
   property int padding: 10
-  property int cornerRadius: 6
+  property int cornerRadius: 0
   property bool pointerPrimed: false
   property real lastPointerX: 0
   property real lastPointerY: 0
   signal selectionRequested(int index)
   signal actionRequested(int index)
   clip: true
-  spacing: 3
+  spacing: 2
   boundsBehavior: Flickable.StopAtBounds
   ScrollBar.vertical: ScrollBar {
     policy: menu.contentHeight > menu.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-    width: 4
+    width: 3
     contentItem: Rectangle {
-      implicitWidth: 4
-      radius: 2
-      color: Qt.rgba(menu.foreground.r, menu.foreground.g, menu.foreground.b, 0.26)
+      implicitWidth: 3
+      radius: 0
+      color: Qt.rgba(menu.foreground.r, menu.foreground.g, menu.foreground.b, 0.30)
     }
     background: Item {}
   }
   model: entries
   section.property: "groupName"
   section.criteria: ViewSection.FullString
-  section.delegate: Text {
+  section.delegate: Item {
     required property string section
     width: menu.width
-    height: menu.captionSize + menu.padding * 2
-    verticalAlignment: Text.AlignVCenter
-    text: section.toUpperCase()
-    textFormat: Text.PlainText
-    color: menu.accent
-    font.family: menu.fontFamily
-    font.pixelSize: menu.captionSize
-    font.letterSpacing: 1
+    height: menu.captionSize + menu.padding + 6
+    Text {
+      anchors.left: parent.left
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: 5
+      text: parent.section.toUpperCase()
+      textFormat: Text.PlainText
+      color: menu.accent
+      font.family: menu.fontFamily
+      font.pixelSize: menu.captionSize
+      font.weight: Font.Bold
+      font.letterSpacing: 1
+    }
   }
 
   function resetPointer() {
@@ -99,7 +105,7 @@ ListView {
     radius: menu.cornerRadius
     color: highlighted ? menu.selectedBackground : (pointer.containsMouse ? menu.hoverBackground : "transparent")
     border.width: highlighted ? 1 : 0
-    border.color: menu.selectionBorder
+    border.color: highlighted ? menu.accent : "transparent"
     Accessible.role: Accessible.Button
     Accessible.name: title + (reason ? ". " + reason : "")
     Accessible.onPressAction: { if (actionable) menu.actionRequested(index) }
@@ -116,12 +122,13 @@ ListView {
         spacing: menu.padding
         Text {
           width: Math.max(0, parent.width - hint.implicitWidth - parent.spacing)
-          text: row.title
+          text: menu.keyboardActive ? ((row.highlighted ? "> " : "  ") + row.title) : row.title
           textFormat: Text.PlainText
           color: row.highlighted ? menu.selectedText : menu.foreground
           opacity: row.actionable ? 1 : 0.72
           font.family: menu.fontFamily
           font.pixelSize: menu.bodySize
+          font.weight: row.highlighted ? Font.DemiBold : Font.Normal
           elide: Text.ElideRight
         }
         Text {
@@ -129,7 +136,7 @@ ListView {
           text: row.shortcut
           textFormat: Text.PlainText
           color: row.highlighted ? menu.selectedText : menu.foreground
-          opacity: 0.8
+          opacity: row.actionable ? 0.8 : 0.45
           font.family: menu.fontFamily
           font.pixelSize: menu.captionSize
         }

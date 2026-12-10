@@ -15,7 +15,6 @@ Item {
   property string omarchyPath: Quickshell.env("OMARCHY_PATH")
   property string home: Quickshell.env("HOME")
   property bool opened: false
-  property var targetScreen: null
   property string filterText: ""
   property int selectedIndex: 0
   property int actionIndex: 0
@@ -23,6 +22,7 @@ Item {
   property bool cursorActive: false
   property bool scanning: false
   property bool scanPending: false
+  property bool scanStale: false
   property bool scannedOnce: false
   property bool scanFinished: false
   property bool usageLoaded: false
@@ -30,20 +30,58 @@ Item {
   property string statusText: ""
   property bool statusSticky: false
   property string promptError: ""
+  property string lastScanRaw: ""
+  property string lastSavedPrefsText: ""
+  property string lastSavedUsageText: ""
 
-  // "list" = normal browse; "prompt" = a single-line text prompt (new project /
-  // clone repository).
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  // "list" = normal browse; "prompt" = prompt input/picker; "output" = task console.
   property string mode: "list"
   property string promptTitle: ""
   property string promptText: ""
   property string promptKind: ""
   property string promptProjectPath: ""
+  property string promptRoot: ""
   property int promptIndex: -1
   property var workspaceSelection: []
   readonly property var promptOptions: {
     if (root.promptKind === "project-group") {
       return Store.matchingGroups(root.projects, root.promptText).map(function (name) {
         return {group: "Existing groups", label: name, value: name}
+      })
+    }
+    if (root.promptKind === "select-editor") {
+      var edProject = root.projects.find(function (entry) { return entry.path === root.promptProjectPath })
+      if (!edProject) return []
+      var currentOverride = edProject.editor || ""
+      var opts = [{
+        group: "Editor",
+        value: "",
+        label: (currentOverride === "" ? "✓  " : "○  ") + "Auto / Default"
+      }]
+      var ids = Store.availableEditors(root.config, root.availableCommands)
+      for (var i = 0; i < ids.length; i++) {
+        var id = ids[i]
+        var ed = root.config.editors[id]
+        opts.push({
+          group: "Editor",
+          value: id,
+          label: (currentOverride === id ? "✓  " : "○  ") + (ed ? ed.label : id)
+        })
+      }
+      return opts
+    }
+    if (root.promptKind === "new-project" || root.promptKind === "clone") {
+      var roots = Store.configuredRoots(root.config, root.home)
+      if (roots.length <= 1) return []
+      return roots.map(function (r) {
+        var display = (root.home && r.indexOf(root.home + "/") === 0) ? "~" + r.slice(root.home.length) : r
+        var selected = (root.promptRoot || roots[0]) === r
+        return {group: "Destination folder", value: r, label: (selected ? "✓  " : "○  ") + display}
       })
     }
     if (root.promptKind === "workspace-setup") {
@@ -68,7 +106,32 @@ Item {
   property var scanned: []
   property var projects: []
   property var displayProjects: []
+  property bool hasGroupedProjects: false
   property var actions: []
+  readonly property var emptyActions: {
+    var list = []
+    if (root.filterText) {
+      list.push({id: "clear-search", kind: "empty", group: "Search",
+        label: strings.t("empty.clearSearch", "Clear search"), hint: "Esc", enabled: true})
+    }
+    list.push({id: "global-new", kind: "empty", group: "Actions",
+      label: strings.t("empty.newProject", "New project"), hint: "Ctrl N", enabled: true})
+    list.push({id: "global-clone", kind: "empty", group: "Actions",
+      label: "Clone repository", hint: "Ctrl L", enabled: true})
+    var recent = Store.lastUsedProject(root.projects, root.usage)
+    list.push({id: "global-resume", kind: "empty", group: "Actions",
+      label: "Resume last project", hint: "Ctrl U",
+      enabled: recent !== null,
+      disabledReason: recent ? "" : strings.t("status.noRecentProject", "No recent project found")})
+    list.push({id: "global-rescan", kind: "empty", group: "Actions",
+      label: strings.t("empty.rescan", "Rescan"), hint: "Ctrl R", enabled: true})
+    var canEditCfg = Store.openConfigCommand(root.configPath, root.exampleConfigPath, root.config, root.availableCommands) !== null
+    list.push({id: "global-config", kind: "empty", group: "Actions",
+      label: "Open plugin config", hint: "Ctrl ,",
+      enabled: canEditCfg,
+      disabledReason: canEditCfg ? "" : strings.t("status.noConfigEditor", "No installed editor available to open config")})
+    return list
+  }
   property var usage: ({})
   property var availableCommands: []
   property var preferences: ({version: 1, projects: {}})
@@ -81,10 +144,17 @@ Item {
     try { u = decodeURIComponent(u) } catch (e) {}
     return u
   }
+  readonly property string exampleConfigPath: {
+    var u = Qt.resolvedUrl("config.example.json").toString()
+    u = u.replace(/^file:\/\//, "")
+    try { u = decodeURIComponent(u) } catch (e) {}
+    return u
+  }
   property string configPath: root.home + "/.config/omarchy/project-manager.json"
   property string stateDir: root.home + "/.local/state/omarchy/project-manager"
   property string usagePath: root.stateDir + "/usage.json"
   property string preferencesPath: root.stateDir + "/preferences.json"
+  property string scanCachePath: root.stateDir + "/scan-cache.json"
 
   // Shares the [menu] surface tokens, so themes that style the menu also style
   // this overlay.
@@ -127,22 +197,25 @@ Item {
     return v <= 0 ? 0 : Math.max(1, Math.round(v))
   }
 
-  property string fontFamily: Commons.Style.font.menuFamily
-  readonly property int cornerRadius: Math.max(1, Math.round(Commons.Style.cornerRadius * uiScale))
-  property int contentMargin: root.sPanelPad
-  property int headerHeight: Math.max(root.sp(34), root.fTitle + root.sControlY * 2)
-  property int contentSpacing: root.sMd
+  property string fontFamily: Commons.Style.font.family
+  readonly property int cornerRadius: Math.max(0, Math.round(Commons.Style.cornerRadius * uiScale))
+  readonly property int innerRadius: 0
+  property int contentMargin: root.sMd
+  property int headerHeight: Math.max(root.sp(34), root.fHeading + root.sControlY * 2)
+  property int contentSpacing: root.sSm
   property int cardWidth: panel.width > 0
-    ? Math.min(root.sp(980), Math.max(root.sp(320), panel.width - Commons.Style.gapsOut * 2))
-    : root.sp(980)
+    ? Math.min(root.sp(1040), Math.max(root.sp(360), panel.width - Commons.Style.gapsOut * 2))
+    : root.sp(1040)
   property int cardHeight: panel.height > 0
-    ? Math.min(root.sp(620), Math.max(root.sp(240), panel.height - Commons.Style.gapsOut * 2))
-    : root.sp(620)
-  property int rowHeight: Math.max(root.sp(82), root.fTitle + root.fCaption * 2 + root.sXs * 2 + root.sControlY * 2)
-  property int actionRowHeight: Math.max(root.sp(34), root.fBody + root.sControlY * 2)
-  property int footerHeight: Math.max(root.sp(18), root.fCaption + root.sp(4))
+    ? Math.min(root.sp(640), Math.max(root.sp(280), panel.height - Commons.Style.gapsOut * 2))
+    : root.sp(640)
+  property int rowHeight: Math.max(root.sp(68), root.fTitle + root.fCaption * 2 + root.sXs * 2 + root.sControlY)
+  property int actionRowHeight: Math.max(root.sp(30), root.fBody + root.sControlY)
+  property int footerHeight: Math.max(root.sp(26), root.fCaption + root.sControlY * 2)
 
   readonly property var currentProject: root.projectAt(root.selectedIndex)
+
+  readonly property var activeActions: root.currentProject ? root.actions : root.emptyActions
 
   readonly property bool hasLazygitAction: {
     for (var i = 0; i < root.actions.length; i++) {
@@ -153,19 +226,6 @@ Item {
 
   function projectAt(index) {
     return (index >= 0 && index < root.displayProjects.length) ? root.displayProjects[index] : null
-  }
-
-  function focusedScreen() {
-    var screens = Quickshell.screens
-    if (!screens || screens.length === 0) return null
-    var monitor = Hyprland.focusedMonitor
-    var name = monitor ? String(monitor.name || "") : ""
-    if (name) {
-      for (var i = 0; i < screens.length; i++) {
-        if (String(screens[i].name) === name) return screens[i]
-      }
-    }
-    return screens[0]
   }
 
   function setStatus(text, sticky) {
@@ -187,9 +247,9 @@ Item {
       if (root.resumeProject()) return
     }
     root.resumePending = false
-    root.targetScreen = root.focusedScreen()
     root.opened = true
     root.filterText = ""
+    if (filterInput.text !== "") filterInput.text = ""
     root.selectedIndex = 0
     root.actionIndex = 0
     root.focusArea = "projects"
@@ -199,10 +259,15 @@ Item {
     if (!root.statusSticky) root.setStatus("")
     root.disarmPointer()
     actionList.resetPointer()
+    emptyActionList.resetPointer()
 
-    if (payload && typeof payload.filter === "string") root.filterText = payload.filter
+    if (payload && typeof payload.filter === "string") {
+      root.filterText = payload.filter
+      if (filterInput.text !== payload.filter) filterInput.text = payload.filter
+    }
 
     root.rebuild(false)
+    root.scanStale = false
     if (!root.scanning) root.runScan()
     Qt.callLater(function () { keyCatcher.forceActiveFocus() })
   }
@@ -216,6 +281,8 @@ Item {
     root.promptError = ""
     if (!root.statusSticky) root.setStatus("")
     promptInput.text = ""
+    filterInput.focus = false
+    promptInput.focus = false
   }
 
   function toggle() {
@@ -251,14 +318,20 @@ Item {
     root.scanFinished = true
     var result = Store.parseScan(raw)
     if (!result) {
-      root.setStatus("Scan failed", true)
+      root.setStatus(strings.t("status.scanFailed", "Scan failed"), true)
       root.resumeWhenReady()
       return
     }
+    if (root.statusText === strings.t("status.scanFailed", "Scan failed")) root.setStatus("")
+    if (root.scannedOnce && raw === root.lastScanRaw) {
+      root.resumeWhenReady()
+      return
+    }
+    root.lastScanRaw = raw
     root.scanned = result.projects
     root.availableCommands = result.availableCommands
     root.scannedOnce = true
-    if (root.statusText === "Scan failed") root.setStatus("")
+    if (root.stateReady) scanCacheFile.setText(raw)
     root.rebuild()
     root.resumeWhenReady()
   }
@@ -299,6 +372,7 @@ Item {
     var grouped = Store.groupProjects(Store.filterProjects(root.projects, root.filterText))
     var visible = grouped.map(function (entry) { return entry.project })
     root.displayProjects = visible
+    root.hasGroupedProjects = grouped.some(function (entry) { return entry.section.length > 0 })
 
     displayModel.clear()
     for (var i = 0; i < visible.length; i++) {
@@ -379,21 +453,29 @@ Item {
   }
 
   function selectAction(delta) {
-    if (root.actions.length === 0) return
+    var list = root.activeActions
+    if (list.length === 0) return
     root.focusArea = "actions"
-    root.actionIndex = (root.actionIndex + delta + root.actions.length) % root.actions.length
-    actionList.positionViewAtIndex(root.actionIndex, ListView.Contain)
+    root.actionIndex = (root.actionIndex + delta + list.length) % list.length
+    var view = root.currentProject ? actionList : emptyActionList
+    view.positionViewAtIndex(root.actionIndex, ListView.Contain)
   }
 
-  function setFilter(nextFilter) {
+  function applyFilter(nextFilter, keepInputFocus) {
     root.filterText = nextFilter
+    if (filterInput.text !== nextFilter) filterInput.text = nextFilter
     root.selectedIndex = 0
+    root.actionIndex = 0
     root.focusArea = "projects"
     root.cursorActive = true
     if (!root.statusSticky) root.setStatus("")
     root.disarmPointer()
     root.rebuild(false)
-    Qt.callLater(function () { keyCatcher.forceActiveFocus() })
+    if (!keepInputFocus) Qt.callLater(function () { keyCatcher.forceActiveFocus() })
+  }
+
+  function setFilter(nextFilter) {
+    root.applyFilter(nextFilter, false)
   }
 
   function disarmPointer() {
@@ -410,32 +492,60 @@ Item {
 
   // --------------------------------------------------------------- actions
 
-  function runAction(action) {
+  function openConfig() {
+    var cmd = Store.openConfigCommand(root.configPath, root.exampleConfigPath, root.config, root.availableCommands)
+    if (!cmd) {
+      root.setStatus(strings.t("status.noConfigEditor", "No installed editor available to open config"))
+      return
+    }
+    root.setStatus("")
+    root.close()
+    Quickshell.execDetached(cmd.argv)
+  }
+
+  function runEmptyAction(action) {
+    if (!action || action.enabled === false) {
+      if (action && action.disabledReason) root.setStatus(action.disabledReason)
+      return
+    }
+    if (action.id === "clear-search") root.setFilter("")
+    else if (action.id === "global-new") root.openPrompt("new-project", strings.t("prompt.newProjectTitle", "New project name"))
+    else if (action.id === "global-clone") root.openPrompt("clone", strings.t("prompt.cloneTitle", "Clone repository URL"))
+    else if (action.id === "global-resume") root.resumeProject()
+    else if (action.id === "global-rescan") root.runScan()
+    else if (action.id === "global-config") root.openConfig()
+  }
+
+  function runAction(action, forceTaskMode) {
     if (!action || action.enabled === false) return
     var project = root.currentProject
-    if (!project) return
+    if (!project) { root.runEmptyAction(action); return }
 
     if (action.kind === "pin") { root.togglePin(); return }
-    if (action.kind === "cycle-editor") { root.cycleEditor(); return }
+    if (action.kind === "cycle-editor") {
+      root.promptProjectPath = project.path
+      root.openPrompt("select-editor", strings.t("prompt.editorTitle", "Select editor"))
+      return
+    }
     if (action.id === "set-group") {
       root.promptProjectPath = project.path
-      root.openPrompt("project-group", "Project group")
+      root.openPrompt("project-group", strings.t("prompt.groupTitle", "Project group"))
       return
     }
     if (action.id === "clear-group") { root.savePreference(project.path, "group", ""); return }
     if (action.kind === "workspace-setup") {
       root.promptProjectPath = project.path
       root.workspaceSelection = project.workspace ? project.workspace.tasks.slice() : []
-      root.openPrompt("workspace-setup", "Configure workspace")
+      root.openPrompt("workspace-setup", strings.t("prompt.workspaceTitle", "Configure workspace"))
       return
     }
     if (action.kind === "workspace") { root.launchProject(project, action.commands); return }
-    var command = Store.commandFor(action, project, root.config)
+    var command = Store.commandFor(action, project, root.config, forceTaskMode)
     if (!command) return
 
     if (command.managed) {
       if (taskRunner.busy) {
-        root.setStatus("A task is already running · Stop it before starting another")
+        root.setStatus(strings.t("status.taskBusy", "A task is already running · Stop it before starting another"))
       } else {
         root.setStatus("")
         taskConsole.followOutput = true
@@ -445,8 +555,13 @@ Item {
       root.mode = "output"
       return
     }
+    if (action.kind === "copy") {
+      root.close()
+      Quickshell.execDetached(["bash", "-c", 'printf %s "$1" | wl-copy', "project-manager", project.path])
+      return
+    }
     var argv = command.argv || ["bash", "-lc", command.shell]
-    if (action.kind === "copy" || action.kind === "github") {
+    if (action.kind === "github") {
       root.close()
       Quickshell.execDetached(argv)
     } else {
@@ -469,11 +584,13 @@ Item {
     root.promptTitle = title
     root.promptText = ""
     root.promptError = ""
+    root.promptRoot = Store.defaultRoot(root.config, root.home)
     promptInput.text = ""
-    root.promptIndex = kind === "workspace-setup" ? 0 : -1
+    root.promptIndex = (kind === "workspace-setup" || kind === "select-editor") ? 0 : -1
     Qt.callLater(function () {
       if (root.mode !== "prompt") return
-      if (root.promptKind === "workspace-setup") keyCatcher.forceActiveFocus()
+      if (root.promptKind === "workspace-setup" || root.promptKind === "select-editor")
+        keyCatcher.forceActiveFocus()
       else promptInput.forceActiveFocus()
     })
   }
@@ -482,6 +599,7 @@ Item {
     root.mode = "list"
     root.promptKind = ""
     root.promptProjectPath = ""
+    root.promptRoot = ""
     root.promptText = ""
     root.promptError = ""
     promptInput.text = ""
@@ -490,7 +608,7 @@ Item {
 
   function movePromptSelection(delta) {
     if (!root.promptOptions.length) return
-    var first = root.promptKind === "workspace-setup" ? 0 : -1
+    var first = (root.promptKind === "workspace-setup" || root.promptKind === "select-editor") ? 0 : -1
     root.promptIndex = Math.max(first, Math.min(root.promptOptions.length - 1, root.promptIndex + delta))
     if (root.promptIndex >= 0) promptChoices.positionViewAtIndex(root.promptIndex, ListView.Contain)
   }
@@ -501,6 +619,13 @@ Item {
     if (root.promptKind === "project-group") {
       root.promptIndex = index
       root.acceptPrompt()
+    } else if (root.promptKind === "select-editor") {
+      root.savePreference(root.promptProjectPath, "editor", option.value)
+      root.closePrompt()
+    } else if (root.promptKind === "new-project" || root.promptKind === "clone") {
+      root.promptRoot = option.value
+      root.promptIndex = index
+      promptInput.forceActiveFocus()
     } else if (option.save) {
       root.savePreference(root.promptProjectPath, "workspaceTasks", root.workspaceSelection)
       root.closePrompt()
@@ -522,37 +647,49 @@ Item {
     var selected = root.promptOptions[root.promptIndex]
     var value = kind === "project-group" && selected ? selected.value : root.promptText.trim()
     var path = root.promptProjectPath
+    var targetRoot = root.promptRoot || Store.defaultRoot(root.config, root.home)
     if (!value) { root.closePrompt(); return }
     if (kind === "project-group") {
       root.closePrompt()
       root.savePreference(path, "group", Store.preferredGroup(value, root.projects))
       return
     }
-    if (projectProc.running) {
-      root.closePrompt()
-      root.setStatus("A project operation is already running")
-      return
-    }
 
     if (kind === "new-project") {
-      var created = Store.newProjectCommand(root.config, root.home, value)
+      var created = Store.newProjectCommand(root.config, root.home, value, targetRoot)
       if (!created) {
-        root.promptError = "Invalid project name"
+        root.promptError = strings.t("prompt.invalidName", "Invalid project name")
         promptInput.forceActiveFocus()
+        return
+      }
+      if (projectProc.running) {
+        root.closePrompt()
+        root.setStatus(strings.t("status.opRunning", "A project operation is already running"))
         return
       }
       root.closePrompt()
       projectProc.command = created.argv
-      root.setStatus("Creating project…", true)
+      root.setStatus(strings.t("status.creatingProject", "Creating project…"), true)
       projectProc.running = true
     } else if (kind === "clone") {
-      var clone = Store.cloneCommand(root.config, root.home, value)
+      var clone = Store.cloneCommand(root.config, root.home, value, targetRoot)
       if (!clone) {
-        root.promptError = "Enter a valid git URL (https://, ssh://, git@, or local path)"
+        root.promptError = strings.t("prompt.invalidUrl", "Enter a valid git URL (https://, ssh://, git@, or local path)")
         promptInput.forceActiveFocus()
         return
       }
       root.closePrompt()
+      if (!taskRunner.busy) {
+        root.setStatus("")
+        taskConsole.followOutput = true
+        taskRunner.start(clone.managed)
+        root.mode = "output"
+        return
+      }
+      if (projectProc.running) {
+        root.setStatus(strings.t("status.opRunning", "A project operation is already running"))
+        return
+      }
       projectProc.command = clone.argv
       root.setStatus("Cloning repository…", true)
       projectProc.running = true
@@ -614,17 +751,21 @@ Item {
 
   function recordUsage(path) {
     root.usage = Store.recordUsage(root.usage, path, Date.now())
-    usageFile.setText(JSON.stringify(root.usage, null, 2) + "\n")
+    var serialized = JSON.stringify(root.usage, null, 2) + "\n"
+    root.lastSavedUsageText = serialized
+    if (root.stateReady) usageFile.setText(serialized)
   }
 
   function savePreference(path, field, value) {
     if (!root.stateReady || !root.preferencesLoaded) {
-      root.setStatus("Preferences are not ready yet")
+      root.setStatus(strings.t("status.prefsNotReady", "Preferences are not ready yet"))
       return
     }
     if (!root.statusSticky) root.setStatus("")
     root.preferences = Store.updatePreference(root.preferences, path, field, value)
-    preferencesFile.setText(JSON.stringify(root.preferences, null, 2) + "\n")
+    var serialized = JSON.stringify(root.preferences, null, 2) + "\n"
+    root.lastSavedPrefsText = serialized
+    preferencesFile.setText(serialized)
     root.rebuild()
   }
 
@@ -657,14 +798,6 @@ Item {
     onTriggered: if (!root.statusSticky) root.statusText = ""
   }
 
-  Connections {
-    target: Quickshell
-    function onScreensChanged() {
-      if (root.opened && (!root.targetScreen || Quickshell.screens.indexOf(root.targetScreen) < 0))
-        root.targetScreen = root.focusedScreen()
-    }
-  }
-
   // Make sure the state directory exists before the usage file is written.
   Process {
     id: initProc
@@ -672,11 +805,27 @@ Item {
     onExited: function (code) {
       root.stateReady = code === 0
       if (code !== 0) {
-        root.setStatus("Cannot create preferences directory", true)
+        root.setStatus(strings.t("status.stateDirFailed", "Cannot create preferences directory"), true)
         root.preferencesLoaded = true
         root.usageLoaded = true
         root.resumeWhenReady()
       }
+    }
+  }
+
+  FileView {
+    id: scanCacheFile
+    path: root.stateReady ? root.scanCachePath : ""
+    printErrors: false
+    onLoaded: {
+      if (root.scannedOnce) return
+      var cachedRaw = text()
+      var cached = Store.parseScan(cachedRaw)
+      if (!cached) return
+      root.lastScanRaw = cachedRaw
+      root.scanned = cached.projects
+      root.availableCommands = cached.availableCommands
+      root.rebuild()
     }
   }
 
@@ -687,7 +836,13 @@ Item {
     atomicWrites: true
     printErrors: false
     onLoaded: {
-      root.preferences = Store.parsePreferences(text())
+      var content = text()
+      if (content === root.lastSavedPrefsText && root.preferencesLoaded) {
+        root.lastSavedPrefsText = ""
+        return
+      }
+      root.lastSavedPrefsText = ""
+      root.preferences = Store.parsePreferences(content)
       root.preferencesLoaded = true
       root.rebuild()
       root.resumeWhenReady()
@@ -700,16 +855,17 @@ Item {
         root.resumeWhenReady()
       }
     }
-    onSaveFailed: root.setStatus("Could not save project preferences")
+    onSaveFailed: root.setStatus(strings.t("status.prefsSaveFailed", "Could not save project preferences"))
     onFileChanged: reload()
   }
 
   TaskRunner {
     id: taskRunner
     onFinished: {
-      if (root.statusText === "A task is already running · Stop it before starting another")
+      if (root.statusText === strings.t("status.taskBusy", "A task is already running · Stop it before starting another"))
         root.setStatus("")
-      root.runScan()
+      if (root.opened) root.runScan()
+      else root.scanStale = true
     }
   }
 
@@ -720,7 +876,9 @@ Item {
     command: ["wl-copy"]
     onStarted: { copyProc.write(copyProc.payload); copyProc.stdinEnabled = false }
     onExited: function (code, status) {
-      root.setStatus(code === 0 && status === 0 ? "Copied task output" : "Could not copy output")
+      root.setStatus(code === 0 && status === 0
+        ? strings.t("status.copiedOutput", "Copied task output")
+        : strings.t("status.copyFailed", "Could not copy output"))
     }
   }
 
@@ -740,7 +898,15 @@ Item {
     watchChanges: true
     atomicWrites: true
     printErrors: false
-    onLoaded: root.loadUsage(text())
+    onLoaded: {
+      var content = text()
+      if (content === root.lastSavedUsageText && root.usageLoaded) {
+        root.lastSavedUsageText = ""
+        return
+      }
+      root.lastSavedUsageText = ""
+      root.loadUsage(content)
+    }
     onLoadFailed: { if (root.stateReady) root.loadUsage("{}") }
     onFileChanged: reload()
   }
@@ -781,16 +947,10 @@ Item {
     }
   }
 
-  PanelWindow {
+  OverlayWindow {
     id: panel
-    visible: root.opened
-    screen: root.targetScreen
-    anchors { top: true; bottom: true; left: true; right: true }
-    color: "transparent"
+    shown: root.opened
     WlrLayershell.namespace: "omarchy-project-manager"
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-    exclusionMode: ExclusionMode.Ignore
 
     Rectangle {
       anchors.fill: parent
@@ -810,13 +970,11 @@ Item {
       anchors.centerIn: parent
       color: root.background
       borderSpec: root.borderSpec
-      padding: root.contentMargin
-      LayoutMirroring.enabled: Commons.I18n.rightToLeft
-      LayoutMirroring.childrenInherit: true
+      padding: 0
 
       MouseArea { anchors.fill: parent; onClicked: {} }
 
-      FocusScope {
+      Item {
         id: keyCatcher
         anchors.fill: parent
         focus: true
@@ -829,9 +987,14 @@ Item {
           var navKey = Commons.Util.readingKey(event)
 
           if (root.mode === "prompt") {
-            if (root.promptKind !== "workspace-setup") return
-            if (event.key === Qt.Key_Escape) root.closePrompt()
-            else if (ctrlMod && event.key === Qt.Key_S) root.selectPromptOption(root.promptOptions.length - 1)
+            if (event.key === Qt.Key_Escape) {
+              root.closePrompt()
+              event.accepted = true
+              return
+            }
+            if (root.promptKind !== "workspace-setup" && root.promptKind !== "select-editor") return
+            if (root.promptKind === "workspace-setup" && ctrlMod && event.key === Qt.Key_S)
+              root.selectPromptOption(root.promptOptions.length - 1)
             else if (event.key === Qt.Key_Up) root.movePromptSelection(-1)
             else if (event.key === Qt.Key_Down || event.key === Qt.Key_Tab) root.movePromptSelection(1)
             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
@@ -855,7 +1018,12 @@ Item {
           }
           if (ctrlMod && event.key === Qt.Key_O) {
             if (taskRunner.state !== "idle") root.mode = "output"
-            else root.setStatus("No task output yet")
+            else root.setStatus(strings.t("status.noTaskOutput", "No task output yet"))
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && event.key === Qt.Key_Comma) {
+            root.openConfig()
             event.accepted = true
             return
           }
@@ -881,80 +1049,126 @@ Item {
             event.accepted = true
             return
           }
+          if (ctrlMod && event.key === Qt.Key_R) {
+            root.runScan()
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && event.key === Qt.Key_N) {
+            root.openPrompt("new-project", strings.t("prompt.newProjectTitle", "New project name"))
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && event.key === Qt.Key_L) {
+            root.openPrompt("clone", strings.t("prompt.cloneTitle", "Clone repository URL"))
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && (event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_G) {
+            root.runActionById("git:lazygit", true)
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && event.key === Qt.Key_G) {
+            root.runActionOfKind("github", true)
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && event.key === Qt.Key_Y) {
+            root.runActionOfKind("copy", true)
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && (event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_E) {
+            if (root.currentProject) {
+              root.promptProjectPath = root.currentProject.path
+              root.openPrompt("select-editor", strings.t("prompt.editorTitle", "Select editor"))
+            }
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && event.key === Qt.Key_E) {
+            root.cycleEditor()
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+            root.runTaskByIndex(event.key - Qt.Key_1)
+            event.accepted = true
+            return
+          }
+          if (ctrlMod && event.key === Qt.Key_V && !filterInput.activeFocus) {
+            filterInput.paste()
+            event.accepted = true
+            return
+          }
 
           if (event.key === Qt.Key_Escape) {
             if (root.filterText) root.setFilter("")
-            else if (root.focusArea === "actions") { root.focusArea = "projects"; root.actionIndex = 0 }
+            else if (root.focusArea === "actions") { root.focusArea = "projects"; root.actionIndex = 0; keyCatcher.forceActiveFocus() }
             else root.close()
             event.accepted = true
+          } else if (filterInput.activeFocus && (
+            navKey === Qt.Key_Left || navKey === Qt.Key_Right
+            || event.key === Qt.Key_Home || event.key === Qt.Key_End
+            || event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete
+            || (ctrlMod && (event.key === Qt.Key_A || event.key === Qt.Key_C || event.key === Qt.Key_V || event.key === Qt.Key_X))
+            || (event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32 && event.text.charCodeAt(0) !== 127 && !ctrlMod && !altMod && !metaMod)
+          )) {
+            return
           } else if (Commons.Util.editsFilter(event, root.filterText)) {
             root.setFilter(Commons.Util.editedFilter(event, root.filterText))
             event.accepted = true
           } else if (event.key === Qt.Key_Tab || navKey === Qt.Key_Right) {
-            if (root.actions.length > 0) root.focusArea = "actions"
+            if (root.activeActions.length > 0) {
+              root.focusArea = "actions"
+              keyCatcher.forceActiveFocus()
+            }
             event.accepted = true
           } else if (event.key === Qt.Key_Backtab || navKey === Qt.Key_Left) {
             root.focusArea = "projects"
+            keyCatcher.forceActiveFocus()
             event.accepted = true
           } else if (event.key === Qt.Key_Up) {
+            keyCatcher.forceActiveFocus()
             if (root.focusArea === "actions") root.selectAction(-1)
             else root.select(-1)
             event.accepted = true
           } else if (event.key === Qt.Key_Down) {
+            keyCatcher.forceActiveFocus()
             if (root.focusArea === "actions") root.selectAction(1)
             else root.select(1)
             event.accepted = true
           } else if (event.key === Qt.Key_PageUp) {
+            keyCatcher.forceActiveFocus()
             if (root.focusArea === "actions") root.selectAction(-3)
             else root.select(-6)
             event.accepted = true
           } else if (event.key === Qt.Key_PageDown) {
+            keyCatcher.forceActiveFocus()
             if (root.focusArea === "actions") root.selectAction(3)
             else root.select(6)
             event.accepted = true
           } else if (event.key === Qt.Key_Home) {
-            if (root.focusArea === "actions") { root.actionIndex = 0; actionList.positionViewAtIndex(0, ListView.Beginning) }
+            if (root.focusArea === "actions") { root.actionIndex = 0; var hv = root.currentProject ? actionList : emptyActionList; hv.positionViewAtIndex(0, ListView.Beginning) }
             else root.selectAbsolute(0)
             event.accepted = true
           } else if (event.key === Qt.Key_End) {
-            if (root.focusArea === "actions") { root.actionIndex = root.actions.length - 1; actionList.positionViewAtIndex(root.actionIndex, ListView.End) }
+            if (root.focusArea === "actions") { root.actionIndex = Math.max(0, root.activeActions.length - 1); var ev = root.currentProject ? actionList : emptyActionList; ev.positionViewAtIndex(root.actionIndex, ListView.End) }
             else root.selectAbsolute(displayModel.count - 1)
             event.accepted = true
           } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             var ctrl = event.modifiers & Qt.ControlModifier
             var shift = event.modifiers & Qt.ShiftModifier
             var alt = event.modifiers & Qt.AltModifier
+            var focusedAction = root.focusArea === "actions" ? root.activeActions[root.actionIndex] : null
             if (ctrl) root.runActionOfKind("github", true)
+            else if (shift && focusedAction && focusedAction.kind === "task") root.runAction(focusedAction, "terminal")
             else if (shift) root.runActionOfKind("terminal", true)
             else if (alt) root.runActionOfKind("files", true)
-            else if (root.focusArea === "actions") root.runAction(root.actions[root.actionIndex])
-            else root.runFirstAction()
-            event.accepted = true
-          } else if (event.key === Qt.Key_R && (event.modifiers & Qt.ControlModifier)) {
-            root.runScan()
-            event.accepted = true
-          } else if (event.key === Qt.Key_N && (event.modifiers & Qt.ControlModifier)) {
-            root.openPrompt("new-project", "New project name")
-            event.accepted = true
-          } else if (event.key === Qt.Key_L && (event.modifiers & Qt.ControlModifier)) {
-            root.openPrompt("clone", "Clone repository URL")
-            event.accepted = true
-          } else if (event.key === Qt.Key_G && (event.modifiers & Qt.ControlModifier)
-                     && (event.modifiers & Qt.ShiftModifier)) {
-            root.runActionById("git:lazygit", true)
-            event.accepted = true
-          } else if (event.key === Qt.Key_G && (event.modifiers & Qt.ControlModifier)) {
-            root.runActionOfKind("github", true)
-            event.accepted = true
-          } else if (event.key === Qt.Key_Y && (event.modifiers & Qt.ControlModifier)) {
-            root.runActionOfKind("copy", true)
-            event.accepted = true
-          } else if (event.key === Qt.Key_E && (event.modifiers & Qt.ControlModifier)) {
-            root.cycleEditor()
-            event.accepted = true
-          } else if ((event.modifiers & Qt.ControlModifier)
-                     && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
-            root.runTaskByIndex(event.key - Qt.Key_1)
+            else if (focusedAction) root.runAction(focusedAction)
+            else if (root.currentProject) root.runFirstAction()
+            else if (root.emptyActions.length > 0) root.runEmptyAction(root.emptyActions[0])
             event.accepted = true
           } else if (event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32
                      && event.text.charCodeAt(0) !== 127 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
@@ -962,6 +1176,13 @@ Item {
             event.accepted = true
           }
         }
+      }
+
+      Item {
+        id: contentRoot
+        anchors.fill: parent
+        Keys.priority: Keys.BeforeItem
+        Keys.forwardTo: [keyCatcher]
 
         Column {
           anchors.fill: parent
@@ -969,60 +1190,185 @@ Item {
           anchors.rightMargin: card.contentRightInset
           anchors.bottomMargin: card.contentBottomInset
           anchors.leftMargin: card.contentLeftInset
-          spacing: root.contentSpacing
+          spacing: 0
 
-          // ---------------------------------------------------------- header
+          // ----------------------------------------------------- dwm top bar
           Rectangle {
             width: parent.width
             height: root.headerHeight
-            radius: root.cornerRadius
             color: root.surface
 
-            Text {
-              id: headerIcon
-              textFormat: Text.PlainText
+            // Inverse dwm mode block
+            Rectangle {
+              id: modeBlock
               anchors.left: parent.left
-              anchors.leftMargin: root.sp(12)
-              anchors.verticalCenter: parent.verticalCenter
-              text: root.mode === "output" ? "\uf120" : "\uf002"
-              color: root.mode === "output" || root.filterText ? root.accent : root.foreground
-              opacity: root.mode === "output" || root.filterText ? 0.95 : 0.6
-              font.family: root.fontFamily
-              font.pixelSize: root.fBody
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              width: modeLabel.implicitWidth + root.sp(18)
+              color: root.mode === "output"
+                ? (taskRunner.state === "failed" ? root.urgent : root.accent)
+                : (root.mode === "prompt" ? root.selectedText : root.accent)
+              Text {
+                id: modeLabel
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: root.mode === "output" ? "$ OUTPUT"
+                  : (root.mode === "prompt" ? ": PROMPT" : "> PROJECTS")
+                color: root.background
+                font.family: root.fontFamily
+                font.pixelSize: root.fCaption
+                font.weight: Font.Bold
+                font.letterSpacing: 0.6
+              }
             }
 
-            Text {
-              textFormat: Text.PlainText
-              anchors.left: headerIcon.right
-              anchors.leftMargin: root.sp(8)
-              anchors.right: statusLabel.left
-              anchors.rightMargin: root.sp(12)
+            Item {
+              anchors.left: modeBlock.right
+              anchors.leftMargin: root.sp(10)
+              anchors.right: clearFilterBtn.visible ? clearFilterBtn.left : (filterTagsRow.visible ? filterTagsRow.left : statusBlock.left)
+              anchors.rightMargin: root.sp(8)
               anchors.verticalCenter: parent.verticalCenter
-              text: root.mode === "output" ? "Task output" : (root.filterText || "Search projects…")
-              color: root.foreground
-              opacity: root.filterText ? 1 : 0.72
-              font.family: root.fontFamily
-              font.pixelSize: root.fHeading
-              elide: Text.ElideRight
+              height: parent.height
+
+              Text {
+                textFormat: Text.PlainText
+                anchors.fill: parent
+                verticalAlignment: Text.AlignVCenter
+                visible: root.mode === "output" || root.filterText.length === 0
+                text: root.mode === "output"
+                  ? strings.t("header.taskOutput", "Task output")
+                  : strings.t("search.placeholder", "Search projects… (name, path, @dirty, @pinned, group:)")
+                color: root.foreground
+                opacity: root.mode === "output" ? 0.9 : 0.56
+                font.family: root.fontFamily
+                font.pixelSize: root.fBody
+                elide: Text.ElideRight
+              }
+
+              TextInput {
+                id: filterInput
+                objectName: "filterInput"
+                anchors.fill: parent
+                verticalAlignment: TextInput.AlignVCenter
+                visible: root.mode !== "output"
+                clip: true
+                selectByMouse: true
+                color: root.foreground
+                selectionColor: root.selectedBackground
+                selectedTextColor: root.selectedText
+                font.family: root.fontFamily
+                font.pixelSize: root.fBody
+                Accessible.name: strings.t("search.placeholder", "Search projects")
+                onTextChanged: {
+                  if (text !== root.filterText) root.applyFilter(text, activeFocus)
+                }
+              }
             }
 
-            Text {
-              id: statusLabel
-              textFormat: Text.PlainText
+            OverlayButton {
+              id: clearFilterBtn
+              anchors.right: filterTagsRow.visible ? filterTagsRow.left : statusBlock.left
+              anchors.rightMargin: root.sp(6)
+              anchors.verticalCenter: parent.verticalCenter
+              visible: root.mode !== "output" && root.filterText.length > 0
+              text: "\u2715"
+              subtle: true
+              foreground: root.foreground
+              background: root.background
+              accent: root.accent
+              fontFamily: root.fontFamily
+              pixelSize: root.fCaption
+              padding: root.sp(5)
+              radius: root.innerRadius
+              Accessible.name: strings.t("empty.clearSearch", "Clear search")
+              onClicked: root.setFilter("")
+            }
+
+            // Dwm tag strip: clickable quick-filter tags separated by hairline rules
+            Row {
+              id: filterTagsRow
+              anchors.right: statusBlock.left
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              visible: root.mode === "list" && root.projects.length > 0
+              spacing: 0
+
+              Rectangle { width: 1; height: parent.height; color: root.divider }
+              OverlayButton {
+                anchors.verticalCenter: parent.verticalCenter
+                height: parent.height
+                text: "PIN"
+                active: Store.hasFilterToken(root.filterText, "@pinned")
+                subtle: !active
+                foreground: root.foreground; background: root.background; accent: root.accent
+                fontFamily: root.fontFamily; pixelSize: root.fCaption
+                padding: root.sp(8); radius: root.innerRadius
+                onClicked: root.setFilter(Store.toggleFilterToken(root.filterText, "@pinned"))
+              }
+              Rectangle { width: 1; height: parent.height; color: root.divider }
+              OverlayButton {
+                anchors.verticalCenter: parent.verticalCenter
+                height: parent.height
+                text: "DIRTY"
+                active: Store.hasFilterToken(root.filterText, "@dirty")
+                subtle: !active
+                foreground: root.foreground; background: root.background; accent: root.urgent
+                fontFamily: root.fontFamily; pixelSize: root.fCaption
+                padding: root.sp(8); radius: root.innerRadius
+                onClicked: root.setFilter(Store.toggleFilterToken(root.filterText, "@dirty"))
+              }
+              Rectangle { width: 1; height: parent.height; color: root.divider }
+              OverlayButton {
+                anchors.verticalCenter: parent.verticalCenter
+                height: parent.height
+                text: "GIT"
+                active: Store.hasFilterToken(root.filterText, "@git")
+                subtle: !active
+                foreground: root.foreground; background: root.background; accent: root.accent
+                fontFamily: root.fontFamily; pixelSize: root.fCaption
+                padding: root.sp(8); radius: root.innerRadius
+                onClicked: root.setFilter(Store.toggleFilterToken(root.filterText, "@git"))
+              }
+            }
+
+            Rectangle {
+              id: statusBlock
               anchors.right: parent.right
-              anchors.rightMargin: root.sp(12)
-              anchors.verticalCenter: parent.verticalCenter
-              width: Math.min(implicitWidth, parent.width * 0.48)
-              elide: Text.ElideRight
-              text: taskRunner.busy ? "● Task running · Ctrl O output"
-                : (root.statusText.length > 0 ? root.statusText
-                  : (root.scanning
-                    ? (root.projects.length > 0 ? displayModel.count + " / " + root.projects.length + " projects · Refreshing…" : "Scanning projects…")
-                    : displayModel.count + " / " + root.projects.length + " projects"))
-              color: root.statusText.length > 0 && !taskRunner.busy ? root.urgent : root.foreground
-              opacity: root.statusText.length > 0 && !taskRunner.busy ? 0.92 : 0.75
-              font.family: root.fontFamily
-              font.pixelSize: root.fCaption
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              width: Math.min(statusLabel.implicitWidth + root.sp(20), parent.width * 0.42)
+              color: taskRunner.busy ? Commons.Util.alpha(root.accent, 0.16)
+                : (root.statusText.length > 0 ? Commons.Util.alpha(root.urgent, 0.16) : "transparent")
+              Rectangle {
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 1
+                color: root.divider
+              }
+              Text {
+                id: statusLabel
+                textFormat: Text.PlainText
+                anchors.fill: parent
+                anchors.leftMargin: root.sp(10)
+                anchors.rightMargin: root.sp(10)
+                verticalAlignment: Text.AlignVCenter
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                text: taskRunner.busy ? strings.t("status.taskRunning", "● RUN · Ctrl O")
+                  : (root.statusText.length > 0 ? root.statusText
+                    : (root.scanning
+                      ? (root.projects.length > 0
+                        ? displayModel.count + "/" + root.projects.length + " ↻"
+                        : strings.t("status.scanning", "SCANNING…"))
+                      : displayModel.count + "/" + root.projects.length))
+                color: taskRunner.busy ? root.accent
+                  : (root.statusText.length > 0 ? root.urgent : root.foreground)
+                opacity: taskRunner.busy || root.statusText.length > 0 ? 1 : 0.8
+                font.family: root.fontFamily
+                font.pixelSize: root.fCaption
+                font.weight: taskRunner.busy || root.statusText.length > 0 ? Font.Bold : Font.Normal
+              }
               MouseArea {
                 anchors.fill: parent
                 enabled: taskRunner.state !== "idle"
@@ -1030,15 +1376,24 @@ Item {
                 onClicked: root.mode = "output"
               }
             }
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.bottom: parent.bottom
+              height: 1
+              color: root.divider
+            }
           }
 
           Item {
             width: parent.width
-            height: parent.height - root.headerHeight - root.footerHeight - root.contentSpacing * 2
+            height: parent.height - root.headerHeight - root.footerHeight
 
             TaskConsole {
               id: taskConsole
               anchors.fill: parent
+              anchors.margins: root.contentMargin
               visible: root.mode === "output"
               runner: taskRunner
               canCopy: Store.commandAvailable("wl-copy", root.availableCommands)
@@ -1047,11 +1402,11 @@ Item {
               accent: root.accent; urgent: root.urgent
               fontFamily: root.fontFamily
               bodySize: root.fBody; captionSize: root.fCaption
-              spacing: root.sMd; cornerRadius: root.cornerRadius
+              spacing: root.sMd; cornerRadius: root.innerRadius
               onBackRequested: { root.mode = "list"; keyCatcher.forceActiveFocus() }
               onCopyRequested: function (text) {
                 if (!Store.commandAvailable("wl-copy", root.availableCommands)) {
-                  root.setStatus("Missing: wl-copy")
+                  root.setStatus(strings.t("status.missingWlCopy", "Missing: wl-copy"))
                   return
                 }
                 if (copyProc.running) return
@@ -1068,52 +1423,51 @@ Item {
 
               // ----------------------------------------------------- projects
               Item {
-                width: parent.width * 0.5
+                width: parent.width * 0.48
                 height: parent.height
                 clip: true
 
                 ListView {
                   id: resultList
                   anchors.fill: parent
-                  anchors.rightMargin: root.contentMargin
+                  anchors.margins: root.sSm
                   model: displayModel
                   section.property: "groupName"
                   section.delegate: Item {
                     required property string section
-                    readonly property bool hasGroups: section.length > 0
-                      || (displayModel.count > 0 && displayModel.get(0).groupName.length > 0)
+                    readonly property bool showHeader: root.hasGroupedProjects
                     width: resultList.width
-                    height: hasGroups ? root.sp(26) : 0
-                    visible: hasGroups
+                    height: showHeader ? root.sp(24) : 0
+                    visible: showHeader
                     clip: true
                     Text {
                       anchors.left: parent.left
                       anchors.right: parent.right
                       anchors.bottom: parent.bottom
-                      anchors.leftMargin: root.sp(4)
-                      anchors.rightMargin: root.sp(4)
-                      anchors.bottomMargin: root.sp(4)
-                      text: parent.section || "Ungrouped"
+                      anchors.leftMargin: root.sp(6)
+                      anchors.rightMargin: root.sp(6)
+                      anchors.bottomMargin: root.sp(5)
+                      text: (parent.section || strings.t("group.ungrouped", "Ungrouped")).toUpperCase()
                       textFormat: Text.PlainText
                       color: parent.section ? root.accent : root.foreground
-                      opacity: parent.section ? 0.95 : 0.6
+                      opacity: parent.section ? 0.95 : 0.58
                       font.family: root.fontFamily
                       font.pixelSize: root.fCaption
-                      font.weight: Font.DemiBold
-                      font.letterSpacing: 0.5
+                      font.weight: Font.Bold
+                      font.letterSpacing: 0.8
                       elide: Text.ElideRight
                     }
                   }
                   clip: true
-                  spacing: root.sp(4)
+                  spacing: root.sp(2)
                   boundsBehavior: Flickable.StopAtBounds
                   ScrollBar.vertical: ScrollBar {
                     policy: resultList.contentHeight > resultList.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                    width: 4
+                    width: 3
                     contentItem: Rectangle {
-                      implicitWidth: 4
-                      radius: 2
-                      color: Commons.Util.alpha(root.foreground, 0.26)
+                      implicitWidth: 3
+                      radius: 0
+                      color: Commons.Util.alpha(root.foreground, 0.30)
                     }
                     background: Item {}
                   }
@@ -1137,15 +1491,18 @@ Item {
 
                     width: ListView.view.width
                     height: root.rowHeight
-                    radius: root.cornerRadius
+                    radius: root.innerRadius
                     color: hasCursor ? root.selectedBackground : (index === root.selectedIndex ? root.surface : "transparent")
-                    border.width: hasCursor ? Commons.Style.normalBorderWidth : 0
-                    border.color: root.selectionBorder
+                    border.width: (hasCursor || index === root.selectedIndex) ? Commons.Style.normalBorderWidth : 0
+                    border.color: hasCursor ? root.accent : root.divider
 
                     Row {
                       anchors.fill: parent
-                      anchors.margins: root.sp(10)
-                      spacing: root.sp(10)
+                      anchors.leftMargin: root.sp(10)
+                      anchors.rightMargin: root.sp(8)
+                      anchors.topMargin: root.sp(7)
+                      anchors.bottomMargin: root.sp(7)
+                      spacing: root.sp(8)
                       Text {
                         id: rowIcon
                         textFormat: Text.PlainText
@@ -1158,7 +1515,7 @@ Item {
                       Column {
                         width: Math.max(0, parent.width - rowIcon.width - pinButton.width - parent.spacing * 2)
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: root.sp(4)
+                        spacing: root.sp(3)
                         Text {
                           width: parent.width
                           textFormat: Text.StyledText
@@ -1174,7 +1531,7 @@ Item {
                           textFormat: Text.PlainText
                           text: row.path.indexOf(root.home + "/") === 0 ? "~" + row.path.slice(root.home.length) : row.path
                           color: row.hasCursor ? root.selectedText : root.foreground
-                          opacity: 0.8
+                          opacity: 0.72
                           font.family: root.fontFamily
                           font.pixelSize: root.fCaption
                           elide: Text.ElideMiddle
@@ -1185,16 +1542,18 @@ Item {
                           Rectangle {
                             id: branchBadge
                             visible: row.hasGit
-                            width: Math.min(parent.width * 0.64, branchLabel.implicitWidth + root.sp(12))
-                            height: root.fCaption + root.sp(5)
-                            radius: root.sp(3)
-                            color: Commons.Util.alpha(row.dirty ? root.urgent : root.accent, 0.12)
+                            width: Math.min(parent.width * 0.62, branchLabel.implicitWidth + root.sp(10))
+                            height: root.fCaption + root.sp(4)
+                            radius: root.innerRadius
+                            color: Commons.Util.alpha(row.dirty ? root.urgent : root.accent, 0.14)
+                            border.width: 1
+                            border.color: Commons.Util.alpha(row.dirty ? root.urgent : root.accent, 0.42)
                             Text {
                               id: branchLabel
                               textFormat: Text.PlainText
                               anchors.fill: parent
-                              anchors.leftMargin: root.sp(6)
-                              anchors.rightMargin: root.sp(6)
+                              anchors.leftMargin: root.sp(5)
+                              anchors.rightMargin: root.sp(5)
                               verticalAlignment: Text.AlignVCenter
                               text: "\uf126 " + row.gitText
                               color: row.hasCursor ? root.selectedText : (row.dirty ? root.urgent : root.accent)
@@ -1207,9 +1566,9 @@ Item {
                             textFormat: Text.PlainText
                             width: Math.max(0, parent.width - (row.hasGit ? branchBadge.width + parent.spacing : 0))
                             anchors.verticalCenter: parent.verticalCenter
-                            text: row.typeLabel || row.editorLabel
+                            text: row.typeLabel ? (row.typeLabel + " · " + row.editorLabel) : row.editorLabel
                             color: row.hasCursor ? root.selectedText : root.foreground
-                            opacity: 0.8
+                            opacity: 0.78
                             font.family: root.fontFamily
                             font.pixelSize: root.fCaption
                             elide: Text.ElideRight
@@ -1241,11 +1600,13 @@ Item {
                       anchors.rightMargin: root.sp(8)
                       text: "\uf08d"
                       subtle: !row.pinned
-                      foreground: row.hasCursor ? root.selectedText : (row.pinned ? root.accent : root.foreground)
+                      active: row.pinned
+                      foreground: row.hasCursor ? root.selectedText : root.foreground
+                      background: root.background
                       accent: root.accent
                       fontFamily: root.fontFamily; pixelSize: root.fCaption
-                      padding: root.sp(6); radius: root.sp(4)
-                      opacity: row.pinned ? 1 : (row.hasCursor ? 0.55 : 0.30)
+                      padding: root.sp(5); radius: root.innerRadius
+                      opacity: row.pinned ? 1 : (row.hasCursor ? 0.50 : 0.25)
                       Accessible.name: row.pinned ? "Unpin " + row.name : "Pin " + row.name
                       enabled: root.preferencesLoaded
                       onClicked: {
@@ -1260,13 +1621,13 @@ Item {
                 Column {
                   anchors.centerIn: parent
                   width: Math.max(0, parent.width - root.contentMargin * 2)
-                  spacing: root.sp(12)
+                  spacing: root.sp(10)
                   visible: displayModel.count === 0
 
                   Text {
                     textFormat: Text.PlainText
                     text: "󰉋"
-                    color: root.selectedText
+                    color: root.accent
                     opacity: 0.8
                     font.family: root.fontFamily
                     font.pixelSize: root.fDisplay
@@ -1277,10 +1638,10 @@ Item {
                   Text {
                     textFormat: Text.PlainText
                     text: root.filterText
-                      ? "No matches for “" + root.filterText + "”"
-                      : (root.scanning ? "Scanning…" : "No projects found")
+                      ? strings.t("empty.noMatches", "No matches for “%1”").arg(root.filterText)
+                      : (root.scanning ? strings.t("empty.scanning", "Scanning…") : strings.t("empty.noProjects", "No projects found"))
                     color: root.foreground
-                    opacity: 0.7
+                    opacity: 0.78
                     font.family: root.fontFamily
                     font.pixelSize: root.fTitle
                     horizontalAlignment: Text.AlignHCenter
@@ -1288,10 +1649,12 @@ Item {
                   }
                   Text {
                     width: parent.width
-                    text: root.filterText ? "Try another name, path, tag, or branch." : "Clone a repository or create your first project."
+                    text: root.filterText
+                      ? strings.t("empty.tryFilter", "Try another name, path, tag, branch, or @dirty / @pinned.")
+                      : strings.t("empty.getStarted", "Clone a repository or create your first project.")
                     textFormat: Text.PlainText
                     color: root.foreground
-                    opacity: 0.75
+                    opacity: 0.72
                     font.family: root.fontFamily
                     font.pixelSize: root.fCaption
                     wrapMode: Text.Wrap
@@ -1301,20 +1664,22 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: root.sp(8)
                     OverlayButton {
-                      text: root.filterText ? "Clear search" : "New project"
-                      foreground: root.foreground; accent: root.accent
+                      text: root.filterText
+                        ? strings.t("empty.clearSearch", "Clear search")
+                        : strings.t("empty.newProject", "New project")
+                      foreground: root.foreground; background: root.background; accent: root.accent
                       fontFamily: root.fontFamily; pixelSize: root.fCaption
-                      radius: root.cornerRadius
+                      radius: root.innerRadius
                       onClicked: {
                         if (root.filterText) root.setFilter("")
-                        else root.openPrompt("new-project", "New project name")
+                        else root.openPrompt("new-project", strings.t("prompt.newProjectTitle", "New project name"))
                       }
                     }
                     OverlayButton {
-                      text: "Rescan"
-                      foreground: root.foreground; accent: root.accent
+                      text: strings.t("empty.rescan", "Rescan")
+                      foreground: root.foreground; background: root.background; accent: root.accent
                       fontFamily: root.fontFamily; pixelSize: root.fCaption
-                      radius: root.cornerRadius
+                      radius: root.innerRadius
                       onClicked: root.runScan()
                     }
                   }
@@ -1323,7 +1688,7 @@ Item {
 
               // ------------------------------------------------ detail/actions
               Item {
-                width: parent.width * 0.5
+                width: parent.width * 0.52
                 height: parent.height
                 clip: true
 
@@ -1331,63 +1696,52 @@ Item {
                   anchors.left: parent.left
                   anchors.top: parent.top
                   anchors.bottom: parent.bottom
-                  width: Commons.Style.normalBorderWidth
+                  width: 1
                   color: root.divider
                 }
 
                 Column {
                   anchors.fill: parent
-                  anchors.leftMargin: root.contentMargin
-                  anchors.rightMargin: root.contentMargin
-                  spacing: root.sSm
-                  visible: root.currentProject !== null || root.mode === "prompt"
+                  anchors.margins: root.contentMargin
+                  spacing: root.sXs
+                  visible: true
 
-                  Text {
-                    textFormat: Text.PlainText
+                  Row {
                     width: parent.width
-                    text: root.mode === "prompt"
-                      ? root.promptTitle
-                      : (root.currentProject ? root.currentProject.name : "")
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: root.fHeading
-                    elide: Text.ElideRight
+                    spacing: root.sp(8)
+                    Text {
+                      textFormat: Text.PlainText
+                      width: Math.max(0, parent.width - (detailPinBtn.visible ? detailPinBtn.width + parent.spacing : 0))
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: root.mode === "prompt"
+                        ? root.promptTitle
+                        : (root.currentProject ? root.currentProject.name : strings.t("empty.quickActions", "Quick actions"))
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: root.fHeading
+                      font.weight: Font.Bold
+                      elide: Text.ElideRight
+                    }
+                    OverlayButton {
+                      id: detailPinBtn
+                      visible: root.mode === "list" && root.currentProject !== null
+                      text: root.currentProject && root.currentProject.pinned ? "PINNED" : "PIN"
+                      active: !!(root.currentProject && root.currentProject.pinned)
+                      foreground: root.foreground; background: root.background; accent: root.accent
+                      fontFamily: root.fontFamily; pixelSize: root.fCaption
+                      padding: root.sp(4); radius: root.innerRadius
+                      enabled: root.preferencesLoaded
+                      onClicked: root.togglePin()
+                    }
                   }
 
                   Text {
                     textFormat: Text.PlainText
                     width: parent.width
-                    visible: root.mode === "list"
-                    text: root.currentProject ? root.currentProject.path : ""
+                    visible: root.mode === "list" && root.currentProject === null
+                    text: strings.t("empty.quickSubtitle", "Run a global action without selecting a project.")
                     color: root.foreground
-                    opacity: 0.6
-                    font.family: root.fontFamily
-                    font.pixelSize: root.fCaption
-                    elide: Text.ElideMiddle
-                  }
-
-                  Text {
-                    textFormat: Text.PlainText
-                    width: parent.width
-                    visible: root.mode === "list" && root.currentProject && root.currentProject.git
-                    text: root.currentProject && root.currentProject.git
-                      ? "\uf126  " + Store.gitSummary(root.currentProject.git)
-                      : ""
-                    color: root.currentProject && root.currentProject.git && root.currentProject.git.dirty
-                      ? root.urgent : root.foreground
-                    opacity: 0.85
-                    font.family: root.fontFamily
-                    font.pixelSize: root.fBody
-                    elide: Text.ElideRight
-                  }
-
-                  Text {
-                    textFormat: Text.PlainText
-                    width: parent.width
-                    visible: root.mode === "list" && root.currentProject && root.currentProject.tags.length > 0
-                    text: root.currentProject ? root.currentProject.tags.join("  ·  ") : ""
-                    color: root.foreground
-                    opacity: 0.8
+                    opacity: 0.72
                     font.family: root.fontFamily
                     font.pixelSize: root.fCaption
                     elide: Text.ElideRight
@@ -1397,39 +1751,129 @@ Item {
                     textFormat: Text.PlainText
                     width: parent.width
                     visible: root.mode === "list" && root.currentProject !== null
-                    text: {
-                      if (!root.currentProject) return ""
-                      var parts = []
-                      if (root.currentProject.group) parts.push(root.currentProject.group)
-                      var tl = Store.typeLabel(root.currentProject.types)
-                      if (tl) parts.push(tl)
-                      if (root.currentProject.editorLabel) parts.push(root.currentProject.editorLabel)
-                      return parts.join("  ·  ")
-                    }
+                    text: root.currentProject ? root.currentProject.path : ""
                     color: root.foreground
-                    opacity: 0.72
+                    opacity: 0.65
                     font.family: root.fontFamily
                     font.pixelSize: root.fCaption
-                    elide: Text.ElideRight
+                    elide: Text.ElideMiddle
                   }
 
-                  Item { width: 1; height: root.sSm }
+                  // Dwm metadata tag bar (interactive chips for git, editor, group, type, tags)
+                  Flow {
+                    width: parent.width
+                    visible: root.mode === "list" && root.currentProject !== null
+                    spacing: root.sp(5)
+
+                    Rectangle {
+                      visible: !!(root.currentProject && root.currentProject.git)
+                      width: gitChipText.implicitWidth + root.sp(10)
+                      height: root.fCaption + root.sp(6)
+                      radius: root.innerRadius
+                      color: Commons.Util.alpha(root.currentProject && root.currentProject.git && root.currentProject.git.dirty ? root.urgent : root.accent, 0.14)
+                      border.width: 1
+                      border.color: Commons.Util.alpha(root.currentProject && root.currentProject.git && root.currentProject.git.dirty ? root.urgent : root.accent, 0.45)
+                      Text {
+                        id: gitChipText
+                        textFormat: Text.PlainText
+                        anchors.centerIn: parent
+                        text: root.currentProject && root.currentProject.git ? "\uf126 " + Store.gitSummary(root.currentProject.git) : ""
+                        color: root.currentProject && root.currentProject.git && root.currentProject.git.dirty ? root.urgent : root.accent
+                        font.family: root.fontFamily
+                        font.pixelSize: root.fCaption
+                        font.weight: Font.DemiBold
+                      }
+                    }
+
+                    OverlayButton {
+                      visible: root.currentProject !== null
+                      text: "ED: " + (root.currentProject ? root.currentProject.editorLabel : "")
+                      foreground: root.foreground; background: root.background; accent: root.accent
+                      fontFamily: root.fontFamily; pixelSize: root.fCaption
+                      padding: root.sp(4); radius: root.innerRadius
+                      onClicked: {
+                        if (!root.currentProject) return
+                        root.promptProjectPath = root.currentProject.path
+                        root.openPrompt("select-editor", strings.t("prompt.editorTitle", "Select editor"))
+                      }
+                    }
+
+                    OverlayButton {
+                      visible: root.currentProject !== null
+                      text: root.currentProject && root.currentProject.group ? "GRP: " + root.currentProject.group : "+ GROUP"
+                      active: !!(root.currentProject && root.currentProject.group)
+                      foreground: root.foreground; background: root.background; accent: root.accent
+                      fontFamily: root.fontFamily; pixelSize: root.fCaption
+                      padding: root.sp(4); radius: root.innerRadius
+                      onClicked: root.runActionById("set-group", true)
+                    }
+
+                    Rectangle {
+                      visible: !!(root.currentProject && Store.typeLabel(root.currentProject.types))
+                      width: typeChipText.implicitWidth + root.sp(10)
+                      height: root.fCaption + root.sp(6)
+                      radius: root.innerRadius
+                      color: root.surface
+                      border.width: 1
+                      border.color: root.divider
+                      Text {
+                        id: typeChipText
+                        textFormat: Text.PlainText
+                        anchors.centerIn: parent
+                        text: root.currentProject ? Store.typeLabel(root.currentProject.types) : ""
+                        color: root.foreground
+                        opacity: 0.85
+                        font.family: root.fontFamily
+                        font.pixelSize: root.fCaption
+                      }
+                    }
+
+                    Repeater {
+                      model: root.currentProject ? root.currentProject.tags : []
+                      delegate: Rectangle {
+                        required property string modelData
+                        width: tagText.implicitWidth + root.sp(10)
+                        height: root.fCaption + root.sp(6)
+                        radius: root.innerRadius
+                        color: root.surface
+                        border.width: 1
+                        border.color: root.divider
+                        Text {
+                          id: tagText
+                          textFormat: Text.PlainText
+                          anchors.centerIn: parent
+                          text: "#" + parent.modelData
+                          color: root.foreground
+                          opacity: 0.8
+                          font.family: root.fontFamily
+                          font.pixelSize: root.fCaption
+                        }
+                      }
+                    }
+                  }
+
+                  Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: root.divider
+                  }
 
                   ActionMenu {
                     id: actionList
                     width: parent.width
                     height: Math.max(0, parent.height - y)
-                    visible: root.mode === "list"
+                    visible: root.mode === "list" && root.currentProject !== null
                     actions: root.actions
                     selectedIndex: root.actionIndex
                     keyboardActive: root.focusArea === "actions"
                     foreground: root.foreground; accent: root.accent
                     selectedBackground: root.selectedBackground; selectedText: root.selectedText
                     selectionBorder: root.selectionBorder; hoverBackground: root.surface
+                    divider: root.divider
                     fontFamily: root.fontFamily
                     bodySize: root.fBody; captionSize: root.fCaption
                     rowHeight: root.actionRowHeight; padding: root.sp(10)
-                    cornerRadius: root.cornerRadius
+                    cornerRadius: root.innerRadius
                     onSelectionRequested: function (index) {
                       root.focusArea = "actions"
                       root.actionIndex = index
@@ -1437,19 +1881,42 @@ Item {
                     onActionRequested: function (index) { root.runAction(root.actions[index]) }
                   }
 
+                  ActionMenu {
+                    id: emptyActionList
+                    width: parent.width
+                    height: Math.max(0, parent.height - y)
+                    visible: root.mode === "list" && root.currentProject === null
+                    actions: root.emptyActions
+                    selectedIndex: root.actionIndex
+                    keyboardActive: root.focusArea === "actions"
+                    foreground: root.foreground; accent: root.accent
+                    selectedBackground: root.selectedBackground; selectedText: root.selectedText
+                    selectionBorder: root.selectionBorder; hoverBackground: root.surface
+                    divider: root.divider
+                    fontFamily: root.fontFamily
+                    bodySize: root.fBody; captionSize: root.fCaption
+                    rowHeight: root.actionRowHeight; padding: root.sp(10)
+                    cornerRadius: root.innerRadius
+                    onSelectionRequested: function (index) {
+                      root.focusArea = "actions"
+                      root.actionIndex = index
+                    }
+                    onActionRequested: function (index) { root.runEmptyAction(root.emptyActions[index]) }
+                  }
+
                   Item {
                     width: parent.width
-                    height: Math.max(0, parent.height - y - root.sp(22))
+                    height: Math.max(0, parent.height - y - root.sp(12))
                     visible: root.mode === "prompt"
 
                     Rectangle {
                       id: promptBox
-                      visible: root.promptKind !== "workspace-setup"
+                      visible: root.promptKind !== "workspace-setup" && root.promptKind !== "select-editor"
                       anchors.left: parent.left
                       anchors.right: parent.right
                       anchors.top: parent.top
                       height: root.actionRowHeight
-                      radius: root.cornerRadius
+                      radius: root.innerRadius
                       color: root.surface
                       border.width: Commons.Style.normalBorderWidth
                       border.color: root.promptError ? root.urgent
@@ -1489,16 +1956,34 @@ Item {
                         Accessible.name: root.promptTitle
                         onTextChanged: {
                           root.promptText = text
-                          root.promptIndex = -1
+                          if (root.promptKind === "project-group") root.promptIndex = -1
                           root.promptError = ""
                         }
                         Keys.onDownPressed: function (event) {
-                          if (root.promptKind !== "project-group") { event.accepted = false; return }
-                          root.movePromptSelection(1)
+                          if (root.promptKind === "project-group") {
+                            root.movePromptSelection(1)
+                            return
+                          }
+                          if ((root.promptKind === "new-project" || root.promptKind === "clone") && root.promptOptions.length > 0) {
+                            root.movePromptSelection(1)
+                            if (root.promptIndex >= 0 && root.promptOptions[root.promptIndex])
+                              root.promptRoot = root.promptOptions[root.promptIndex].value
+                            return
+                          }
+                          event.accepted = false
                         }
                         Keys.onUpPressed: function (event) {
-                          if (root.promptKind !== "project-group") { event.accepted = false; return }
-                          root.movePromptSelection(-1)
+                          if (root.promptKind === "project-group") {
+                            root.movePromptSelection(-1)
+                            return
+                          }
+                          if ((root.promptKind === "new-project" || root.promptKind === "clone") && root.promptOptions.length > 0) {
+                            root.movePromptSelection(-1)
+                            if (root.promptIndex >= 0 && root.promptOptions[root.promptIndex])
+                              root.promptRoot = root.promptOptions[root.promptIndex].value
+                            return
+                          }
+                          event.accepted = false
                         }
                         Keys.onTabPressed: function (event) {
                           if (root.promptKind === "project-group" && root.promptOptions.length > 0)
@@ -1511,15 +1996,19 @@ Item {
                     }
                     Text {
                       id: groupHelp
-                      anchors.top: promptBox.bottom
-                      anchors.topMargin: root.sSm
+                      anchors.top: root.promptKind === "select-editor" ? parent.top : promptBox.bottom
+                      anchors.topMargin: root.promptKind === "select-editor" ? 0 : root.sSm
                       width: parent.width
                       visible: root.promptKind !== "workspace-setup"
                       text: {
                         if (root.promptError) return root.promptError
-                        var dest = Store.defaultRoot(root.config, root.home)
+                        var dest = root.promptRoot || Store.defaultRoot(root.config, root.home)
                         if (root.home && dest.indexOf(root.home) === 0) dest = "~" + dest.slice(root.home.length)
-                        if (root.promptKind === "project-group") return "Type a new group or choose an existing one."
+                        if (root.promptKind === "project-group") return strings.t("prompt.groupHelp", "Type a new group or choose an existing one.")
+                        if (root.promptKind === "select-editor") {
+                          var edProj = root.projects.find(function (entry) { return entry.path === root.promptProjectPath })
+                          return strings.t("prompt.editorHelp", "Choose an editor for %1, or reset to default.").arg(edProj ? edProj.name : "")
+                        }
                         if (root.promptKind === "new-project") {
                           var preview = Store.sanitizeProjectName(root.promptText) || "<name>"
                           return "Creates " + dest.replace(/\/+$/, "") + "/" + preview + " with git init"
@@ -1547,10 +2036,11 @@ Item {
                       foreground: root.foreground; accent: root.accent
                       selectedBackground: root.selectedBackground; selectedText: root.selectedText
                       selectionBorder: root.selectionBorder; hoverBackground: root.surface
+                      divider: root.divider
                       fontFamily: root.fontFamily
                       bodySize: root.fBody; captionSize: root.fCaption
                       rowHeight: root.actionRowHeight; padding: root.sp(10)
-                      cornerRadius: root.cornerRadius
+                      cornerRadius: root.innerRadius
                       onSelectionRequested: function (index) { root.promptIndex = index }
                       onActionRequested: function (index) { root.selectPromptOption(index) }
                     }
@@ -1561,37 +2051,58 @@ Item {
             }
           }
 
-          // ---------------------------------------------------------- footer
-          Text {
-            id: footer
-            textFormat: Text.PlainText
+          // -------------------------------------------------- dwm bottom bar
+          Rectangle {
             width: parent.width
             height: root.footerHeight
-            verticalAlignment: Text.AlignVCenter
-            text: {
-              if (root.mode === "prompt") {
-                if (root.promptKind === "workspace-setup") return "↑↓ move  ·  Enter select  ·  Ctrl S save  ·  Esc cancel"
-                if (root.promptKind === "project-group" && root.promptOptions.length)
-                  return "↑↓ choose group  ·  Enter confirm  ·  Esc cancel"
-                return "Enter confirm  ·  Esc cancel"
-              }
-              if (root.mode === "output") return "Ctrl X stop task  ·  Ctrl Enter rerun  ·  Esc back to projects · Tasks keep running when closed"
-              if (root.focusArea === "actions") {
-                var s = "\u2191\u2193 move  ·  Enter run"
-                if (root.hasLazygitAction) s += "  ·  Ctrl \u21e7G lazygit"
-                s += "  ·  Ctrl P pin  ·  Ctrl E editor  ·  \u2190 project list  ·  Esc close"
-                return s
-              }
-              var hints = "\u2191\u2193 move  ·  Enter open  ·  \u2192 actions  ·  Ctrl M group  ·  Ctrl U resume"
-              hints += taskRunner.state !== "idle" ? "  ·  Ctrl O output" : "  ·  Ctrl N new"
-              if (root.filterText) hints += "  ·  Esc clear"
-              return hints
+            color: root.surface
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              height: 1
+              color: root.divider
             }
-            color: root.foreground
-            opacity: 0.72
-            font.family: root.fontFamily
-            font.pixelSize: root.fCaption
-            elide: Text.ElideRight
+
+            Text {
+              id: footer
+              textFormat: Text.PlainText
+              anchors.fill: parent
+              anchors.leftMargin: root.sp(10)
+              anchors.rightMargin: root.sp(10)
+              verticalAlignment: Text.AlignVCenter
+              text: {
+                if (root.mode === "prompt") {
+                  if (root.promptKind === "workspace-setup") return "[↑↓] move  [Enter] select  [Ctrl+S] save  [Esc] cancel"
+                  if (root.promptKind === "select-editor") return "[↑↓] choose editor  [Enter] apply  [Esc] cancel"
+                  if (root.promptKind === "project-group" && root.promptOptions.length)
+                    return "[↑↓] choose group  [Enter] confirm  [Esc] cancel"
+                  return "[Enter] confirm  [Esc] cancel"
+                }
+                if (root.mode === "output") return "[Ctrl+X] stop  [Ctrl+Enter] rerun  [Esc] back  · tasks stay alive when closed"
+                if (root.focusArea === "actions") {
+                  var currentAct = root.activeActions[root.actionIndex]
+                  var s = "[↑↓] move  [Enter] run"
+                  if (currentAct && currentAct.kind === "task") s += "  [⇧Enter] terminal"
+                  if (root.currentProject) {
+                    if (root.hasLazygitAction) s += "  [Ctrl+⇧G] lazygit"
+                    s += "  [Ctrl+P] pin  [Ctrl+E] editor"
+                  }
+                  s += "  [←] projects  [Esc] close"
+                  return s
+                }
+                var hints = "[↑↓] move  [Enter] open  [→] actions  [Ctrl+M] group  [Ctrl+U] resume"
+                hints += taskRunner.state !== "idle" ? "  [Ctrl+O] output" : "  [Ctrl+N] new"
+                if (root.filterText) hints += "  [Esc] clear"
+                return hints
+              }
+              color: root.foreground
+              opacity: 0.78
+              font.family: root.fontFamily
+              font.pixelSize: root.fCaption
+              elide: Text.ElideRight
+            }
           }
         }
       }

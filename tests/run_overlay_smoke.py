@@ -24,10 +24,14 @@ def main():
         directory = Path(temp)
         plugin = directory / 'plugin'
         plugin.mkdir()
-        for pattern in ('*.qml', '*.js', '*.sh'):
+        for pattern in ('*.qml', '*.js', '*.sh', 'config.example.json'):
             for source in ROOT.glob(pattern):
                 shutil.copy2(source, plugin / source.name)
+        if (ROOT / 'i18n').is_dir():
+            shutil.copytree(ROOT / 'i18n', plugin / 'i18n')
         qml = (plugin / 'ProjectManager.qml').read_text()
+        qml = qml.replace('  OverlayWindow {', '  Rectangle {')
+        qml = qml.replace('    shown: root.opened', '    visible: root.opened\n    property var screen: null\n    anchors.fill: parent')
         qml = qml.replace('  PanelWindow {', '  Rectangle {')
         qml = qml.replace('    screen: root.targetScreen', '    property var screen: root.targetScreen')
         qml = qml.replace('    anchors { top: true; bottom: true; left: true; right: true }', '    anchors.fill: parent')

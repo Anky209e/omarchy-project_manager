@@ -200,36 +200,52 @@ has() { [[ -e "$1/$2" ]]; }
 # Commands required by generated tasks; added to the availability scan so the
 # overlay can grey out tasks whose tool is not installed.
 declare -a NEEDED=()
+declare -a TYPES=()
 declare -a TASK_FIELDS=()
 
 task() {
   TASK_FIELDS+=("$1" "$2" "${3:-}")
+  [[ -n ${3:-} ]] && NEEDED+=("$3")
 }
 
 detect_types() {
-  local d="$1" out=()
-  has "$d" project.godot && out+=(godot)
-  has "$d" package.json && out+=(node)
-  has "$d" Cargo.toml && out+=(rust)
-  has "$d" go.mod && out+=(go)
-  { has "$d" pyproject.toml || has "$d" uv.lock || has "$d" requirements.txt || has "$d" setup.py; } && out+=(python)
-  { has "$d" flake.nix || has "$d" default.nix; } && out+=(nix)
-  has "$d" CMakeLists.txt && out+=(cmake)
-  has "$d" Gemfile && out+=(ruby)
-  has "$d" composer.json && out+=(php)
-  has "$d" Makefile && out+=(make)
-  { has "$d" justfile || has "$d" Justfile || has "$d" .justfile; } && out+=(just)
-  if ((${#out[@]})); then printf '%s\n' "${out[@]}" | jq -Rsc 'split("\n")[:-1]'; else printf '[]'; fi
+  local d="$1"
+  TYPES=()
+  has "$d" project.godot && TYPES+=(godot)
+  has "$d" package.json && TYPES+=(node)
+  { has "$d" deno.json || has "$d" deno.jsonc; } && TYPES+=(deno)
+  has "$d" Cargo.toml && TYPES+=(rust)
+  has "$d" go.mod && TYPES+=(go)
+  { has "$d" pyproject.toml || has "$d" uv.lock || has "$d" requirements.txt || has "$d" setup.py; } && TYPES+=(python)
+  { has "$d" flake.nix || has "$d" default.nix; } && TYPES+=(nix)
+  has "$d" CMakeLists.txt && TYPES+=(cmake)
+  has "$d" Gemfile && TYPES+=(ruby)
+  has "$d" composer.json && TYPES+=(php)
+  has "$d" Makefile && TYPES+=(make)
+  { has "$d" justfile || has "$d" Justfile || has "$d" .justfile; } && TYPES+=(just)
 }
 
 node_tasks() {
-  local d="$1" pm=npm scripts s quoted i=0
-  has "$d" bun.lockb || has "$d" bun.lock && pm=bun
-  has "$d" pnpm-lock.yaml && pm=pnpm
-  has "$d" yarn.lock && pm=yarn
+  local d="$1" pm="" pkg_info="" pkg_mgr="" scripts="" s quoted i=0
+  if has "$d" bun.lockb || has "$d" bun.lock; then pm=bun
+  elif has "$d" pnpm-lock.yaml; then pm=pnpm
+  elif has "$d" yarn.lock; then pm=yarn
+  elif has "$d" package-lock.json; then pm=npm
+  fi
+  if [[ -f $d/package.json ]]; then
+    pkg_info=$(jq -r '(.packageManager // ""), ((.scripts // {}) | keys[]?)' "$d/package.json" 2>/dev/null || true)
+    if [[ -n $pkg_info ]]; then
+      pkg_mgr=$(head -n1 <<<"$pkg_info")
+      scripts=$(tail -n +2 <<<"$pkg_info")
+    fi
+  fi
+  if [[ -z $pm ]]; then
+    case "${pkg_mgr%%@*}" in
+    bun | pnpm | yarn | npm) pm="${pkg_mgr%%@*}" ;;
+    *) pm=npm ;;
+    esac
+  fi
   task "Install dependencies" "$pm install" "$pm"
-  [[ -f $d/package.json ]] || return 0
-  scripts=$(jq -r '.scripts // {} | keys[]' "$d/package.json" 2>/dev/null || true)
   [[ -n $scripts ]] || return 0
   local ordered=() prio="dev start build test lint format typecheck check serve watch preview"
   for s in $prio; do grep -qxF "$s" <<<"$scripts" && ordered+=("$s"); done
@@ -244,6 +260,24 @@ node_tasks() {
     task "$pm run $s" "$pm run -- $quoted" "$pm"
     ((i++))
   done
+}
+
+deno_tasks() {
+  local d="$1" f="" tasks="" t quoted i=0
+  for f in deno.json deno.jsonc; do [[ -f $d/$f ]] && break; done
+  if [[ -f ${d:-}/$f ]]; then
+    tasks=$(jq -r '(.tasks // {}) | keys[]?' "$d/$f" 2>/dev/null || true)
+  fi
+  for t in $tasks; do
+    ((i >= 8)) && break
+    printf -v quoted '%q' "$t"
+    task "deno task $t" "deno task -- $quoted" deno
+    ((i++))
+  done
+  if ((i == 0)); then
+    task "deno test" "deno test" deno
+    task "deno check" "deno check" deno
+  fi
 }
 
 make_tasks() {
@@ -279,11 +313,12 @@ just_tasks() {
 }
 
 detect_tasks() {
-  local d="$1" types="$2" t
+  local d="$1" t
   TASK_FIELDS=()
-  while IFS= read -r t; do
+  for t in "${TYPES[@]:-}"; do
     case "$t" in
     node) node_tasks "$d" ;;
+    deno) deno_tasks "$d" ;;
     make) make_tasks "$d" ;;
     just) just_tasks "$d" ;;
     rust)
@@ -298,7 +333,11 @@ detect_tasks() {
       task "go test" "go test ./..." go
       ;;
     python)
-      if has "$d" uv.lock || { has "$d" pyproject.toml && command -v uv >/dev/null 2>&1; }; then
+      if [[ -x $d/.venv/bin/pytest ]]; then
+        task "pytest (.venv)" ".venv/bin/pytest" ""
+      elif [[ -x $d/venv/bin/pytest ]]; then
+        task "pytest (venv)" "venv/bin/pytest" ""
+      elif has "$d" uv.lock || { has "$d" pyproject.toml && command -v uv >/dev/null 2>&1; }; then
         task "uv run pytest" "uv run pytest" uv
       else
         task "pytest" "pytest" pytest
@@ -312,15 +351,7 @@ detect_tasks() {
     ruby) task "bundle install" "bundle install" bundle ;;
     php) task "composer install" "composer install" composer ;;
     esac
-  done < <(jq -r '.[]' <<<"$types")
-  if ((${#TASK_FIELDS[@]})); then
-    printf '%s\0' "${TASK_FIELDS[@]}" | jq -Rsc '
-      split("\u0000")[:-1] as $fields
-      | [range(0; ($fields | length); 3) as $i
-         | {name:$fields[$i], command:$fields[$i+1], requires:$fields[$i+2]}]'
-  else
-    printf '[]'
-  fi
+  done
 }
 
 tmp=$(mktemp) || exit 1
@@ -331,14 +362,23 @@ while IFS= read -r -d '' real; do
   git=$(git_json "$real")
   godot=false
   [[ -f $real/project.godot ]] && godot=true
-  types=$(detect_types "$real")
-  tasks=$(detect_tasks "$real" "$types")
-  while IFS= read -r required; do
-    [[ -n $required ]] && NEEDED+=("$required")
-  done < <(jq -r '.[].requires | select(length > 0)' <<<"$tasks")
-  jq -cn --arg name "${names[$real]}" --arg path "$real" --argjson git "$git" --argjson godot "$godot" \
-    --argjson types "$types" --argjson tasks "$tasks" --argjson aliases "${aliases[$real]:-[]}" \
-    '{name:$name, path:$path, aliases:$aliases, git:$git, godot:$godot, types:$types, tasks:$tasks}' >>"$tmp"
+  detect_types "$real"
+  detect_tasks "$real"
+  if ((${#TASK_FIELDS[@]})); then printf '%s\0' "${TASK_FIELDS[@]}"; fi |
+    jq -Rsc --arg name "${names[$real]}" --arg path "$real" \
+      --arg types_csv "${TYPES[*]:-}" --argjson git "$git" --argjson godot "$godot" \
+      --argjson aliases "${aliases[$real]:-[]}" '
+      (if length > 0 then (split("\u0000")[:-1]) else [] end) as $fields
+      | {
+          name: $name,
+          path: $path,
+          aliases: $aliases,
+          git: $git,
+          godot: $godot,
+          types: ($types_csv | if length == 0 then [] else split(" ") end),
+          tasks: [range(0; ($fields | length); 3) as $i
+                  | {name: $fields[$i], command: $fields[$i+1], requires: $fields[$i+2]}]
+        }' >>"$tmp"
 done < <(printf '%s\0' "${!names[@]}" | sort -z)
 
 avail=()
