@@ -125,7 +125,7 @@ Item {
       disabledReason: recent ? "" : strings.t("status.noRecentProject", "No recent project found")})
     list.push({id: "global-rescan", kind: "empty", group: "Actions",
       label: strings.t("empty.rescan", "Rescan"), hint: "Ctrl R", enabled: true})
-    var canEditCfg = Store.openConfigCommand(root.configPath, root.exampleConfigPath, root.config, root.availableCommands) !== null
+    var canEditCfg = Store.openConfigCommand(root.configPath, root.exampleConfigPath, root.config, root.availableCommands, root.resolvedCommands) !== null
     list.push({id: "global-config", kind: "empty", group: "Actions",
       label: "Open plugin config", hint: "Ctrl ,",
       enabled: canEditCfg,
@@ -134,6 +134,7 @@ Item {
   }
   property var usage: ({})
   property var availableCommands: []
+  property var resolvedCommands: ({})
   property var preferences: ({version: 1, projects: {}})
   property bool stateReady: false
   property bool preferencesLoaded: false
@@ -333,6 +334,7 @@ Item {
     root.lastScanRaw = raw
     root.scanned = result.projects
     root.availableCommands = result.availableCommands
+    root.resolvedCommands = result.resolvedCommands || ({})
     root.scannedOnce = true
     if (root.stateReady) scanCacheFile.setText(raw)
     root.rebuild()
@@ -355,12 +357,12 @@ Item {
       root.setStatus("No recent project found")
       return false
     }
-    var editor = Store.actionsFor(project, root.config, root.availableCommands, project.editorId)[0]
+    var editor = Store.actionsFor(project, root.config, root.availableCommands, project.editorId, root.resolvedCommands)[0]
     if (!editor || editor.kind.indexOf("editor-") !== 0 || !editor.enabled) {
       root.setStatus((editor && editor.disabledReason) || "No available editor for " + project.name)
       return false
     }
-    root.launchProject(project, [Store.commandFor(editor, project, root.config).argv])
+    root.launchProject(project, [Store.commandFor(editor, project, root.config, null, root.availableCommands, root.resolvedCommands).argv])
     return true
   }
 
@@ -431,7 +433,7 @@ Item {
       return
     }
     var effective = project.editorId
-    root.actions = Store.actionsFor(project, root.config, root.availableCommands, effective)
+    root.actions = Store.actionsFor(project, root.config, root.availableCommands, effective, root.resolvedCommands)
     if (root.actionIndex >= root.actions.length) root.actionIndex = Math.max(0, root.actions.length - 1)
     if (root.actionIndex < 0) root.actionIndex = 0
   }
@@ -503,7 +505,7 @@ Item {
   // --------------------------------------------------------------- actions
 
   function openConfig() {
-    var cmd = Store.openConfigCommand(root.configPath, root.exampleConfigPath, root.config, root.availableCommands)
+    var cmd = Store.openConfigCommand(root.configPath, root.exampleConfigPath, root.config, root.availableCommands, root.resolvedCommands)
     if (!cmd) {
       root.setStatus(strings.t("status.noConfigEditor", "No installed editor available to open config"))
       return
@@ -550,7 +552,7 @@ Item {
       return
     }
     if (action.kind === "workspace") { root.launchProject(project, action.commands); return }
-    var command = Store.commandFor(action, project, root.config, forceTaskMode)
+    var command = Store.commandFor(action, project, root.config, forceTaskMode, root.availableCommands, root.resolvedCommands)
     if (!command) return
 
     if (command.managed) {
@@ -836,6 +838,7 @@ Item {
       root.lastScanRaw = cachedRaw
       root.scanned = cached.projects
       root.availableCommands = cached.availableCommands
+      root.resolvedCommands = cached.resolvedCommands || ({})
       root.rebuild()
     }
   }

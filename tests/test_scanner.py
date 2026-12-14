@@ -322,6 +322,27 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(git_info['behind'], 0)
         self.assertTrue(git_info['dirty'])
 
+    def test_detects_editor_aliases_and_user_fallback_bin_dirs(self):
+        self.tool('zeditor')
+        self.tool('plain')
+        fake_home = self.root / 'home'
+        toolbox = fake_home / '.local' / 'share' / 'JetBrains' / 'Toolbox' / 'scripts'
+        toolbox.mkdir(parents=True)
+        toolbox_idea = toolbox / 'idea'
+        toolbox_idea.write_text('#!/bin/sh\nexit 0\n')
+        toolbox_idea.chmod(0o755)
+
+        self.env['HOME'] = str(fake_home)
+        result = self.scan('--editor-command', 'zeditor',
+                           '--editor-command', 'plain',
+                           '--editor-command', 'idea',
+                           '--editor-command', 'nonexistent-editor')
+        self.assertIn('zeditor', result['availableCommands'])
+        self.assertIn('plain', result['availableCommands'])
+        self.assertIn('idea', result['availableCommands'])
+        self.assertNotIn('nonexistent-editor', result['availableCommands'])
+        self.assertEqual(result['resolvedCommands'].get('idea'), str(toolbox_idea))
+
 
 if __name__ == '__main__':
     unittest.main()

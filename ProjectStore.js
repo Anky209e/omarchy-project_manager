@@ -49,12 +49,44 @@ function defaultConfig() {
     editors: {
       // Delegates to Omarchy's own default programming editor, so switching it
       // with `omarchy default editor` also switches what this plugin opens.
-      omarchy: { label: "Default editor", command: "omarchy-launch-editor", args: ["{path}"], kind: "direct" },
-      vscode: { label: "VS Code", command: "code", args: ["{path}"], kind: "gui" },
-      zed: { label: "Zed", command: "zed", args: ["{path}"], kind: "gui" },
-      cursor: { label: "Cursor", command: "cursor", args: ["{path}"], kind: "gui" },
-      nvim: { label: "Neovim", command: "nvim", args: ["{path}"], kind: "terminal" },
-      godot: { label: "Godot", command: "godot", args: ["--path", "{path}", "--editor"], kind: "gui" }
+      omarchy: { label: "Default editor", command: "omarchy-launch-editor", commands: ["omarchy-launch-editor"], args: ["{path}"], kind: "direct" },
+      plain: { label: "Plain", command: "plain", commands: ["plain"], args: ["--", "{path}"], kind: "gui" },
+      zed: { label: "Zed", command: "zed", commands: ["zeditor", "zed", "zed-preview", "dev.zed.Zed"], args: ["{path}"], kind: "gui" },
+      vscode: { label: "VS Code", command: "code", commands: ["code", "code-oss", "code-insiders", "com.visualstudio.code"], args: ["{path}"], kind: "gui" },
+      vscodium: { label: "VSCodium", command: "codium", commands: ["codium", "vscodium", "codium-insiders", "com.vscodium.codium"], args: ["{path}"], kind: "gui" },
+      cursor: { label: "Cursor", command: "cursor", commands: ["cursor", "cursor-bin", "co.anysphere.cursor"], args: ["{path}"], kind: "gui" },
+      windsurf: { label: "Windsurf", command: "windsurf", commands: ["windsurf", "windsurf-next"], args: ["{path}"], kind: "gui" },
+      antigravity: { label: "Antigravity", command: "antigravity", commands: ["antigravity"], args: ["{path}"], kind: "gui" },
+      sublime: { label: "Sublime Text", command: "subl", commands: ["subl", "sublime_text", "subl3", "com.sublimetext.three"], args: ["{path}"], kind: "gui" },
+      helix: { label: "Helix", command: "hx", commands: ["helix", "hx"], args: ["{path}"], kind: "terminal" },
+      nvim: { label: "Neovim", command: "nvim", commands: ["nvim"], args: ["{path}"], kind: "terminal" },
+      vim: { label: "Vim", command: "vim", commands: ["vim"], args: ["{path}"], kind: "terminal" },
+      neovide: { label: "Neovide", command: "neovide", commands: ["neovide"], args: ["{path}"], kind: "gui" },
+      emacs: { label: "Emacs", command: "emacs", commands: ["emacs"], args: ["{path}"], kind: "gui" },
+      micro: { label: "Micro", command: "micro", commands: ["micro"], args: ["{path}"], kind: "terminal" },
+      nano: { label: "Nano", command: "nano", commands: ["nano"], args: ["{path}"], kind: "terminal" },
+      fresh: { label: "Fresh", command: "fresh", commands: ["fresh"], args: ["{path}"], kind: "terminal" },
+      kakoune: { label: "Kakoune", command: "kak", commands: ["kak"], args: ["{path}"], kind: "terminal" },
+      lapce: { label: "Lapce", command: "lapce", commands: ["lapce", "dev.lapce.lapce"], args: ["{path}"], kind: "gui" },
+      kate: { label: "Kate", command: "kate", commands: ["kate", "org.kde.kate"], args: ["{path}"], kind: "gui" },
+      kdevelop: { label: "KDevelop", command: "kdevelop", commands: ["kdevelop", "org.kde.kdevelop"], args: ["{path}"], kind: "gui" },
+      "gnome-text-editor": { label: "Text Editor", command: "gnome-text-editor", commands: ["gnome-text-editor", "org.gnome.TextEditor"], args: ["{path}"], kind: "gui" },
+      gedit: { label: "gedit", command: "gedit", commands: ["gedit", "org.gnome.gedit"], args: ["{path}"], kind: "gui" },
+      geany: { label: "Geany", command: "geany", commands: ["geany", "org.geany.Geany"], args: ["{path}"], kind: "gui" },
+      "lite-xl": { label: "Lite XL", command: "lite-xl", commands: ["lite-xl"], args: ["{path}"], kind: "gui" },
+      godot: { label: "Godot", command: "godot", commands: ["godot", "godot4", "godot-mono", "org.godotengine.Godot"], args: ["--path", "{path}", "--editor"], kind: "gui" },
+      idea: { label: "IntelliJ IDEA", command: "idea", commands: ["idea", "idea.sh", "intellij-idea-ultimate", "intellij-idea-ultimate-edition", "intellij-idea-community", "intellij-idea-community-edition", "intellij-idea-ce", "com.jetbrains.IntelliJ-IDEA-Ultimate", "com.jetbrains.IntelliJ-IDEA-Community"], args: ["{path}"], kind: "gui" },
+      pycharm: { label: "PyCharm", command: "pycharm", commands: ["pycharm", "pycharm.sh", "pycharm-professional", "pycharm-community", "pycharm-community-edition", "com.jetbrains.PyCharm-Professional", "com.jetbrains.PyCharm-Community"], args: ["{path}"], kind: "gui" },
+      webstorm: { label: "WebStorm", command: "webstorm", commands: ["webstorm", "webstorm.sh", "com.jetbrains.WebStorm"], args: ["{path}"], kind: "gui" },
+      goland: { label: "GoLand", command: "goland", commands: ["goland", "goland.sh", "com.jetbrains.GoLand"], args: ["{path}"], kind: "gui" },
+      clion: { label: "CLion", command: "clion", commands: ["clion", "clion.sh", "com.jetbrains.CLion"], args: ["{path}"], kind: "gui" },
+      rustrover: { label: "RustRover", command: "rustrover", commands: ["rustrover", "rustrover.sh", "com.jetbrains.RustRover"], args: ["{path}"], kind: "gui" },
+      phpstorm: { label: "PhpStorm", command: "phpstorm", commands: ["phpstorm", "phpstorm.sh", "com.jetbrains.PhpStorm"], args: ["{path}"], kind: "gui" },
+      rubymine: { label: "RubyMine", command: "rubymine", commands: ["rubymine", "rubymine.sh", "com.jetbrains.RubyMine"], args: ["{path}"], kind: "gui" },
+      rider: { label: "Rider", command: "rider", commands: ["rider", "rider.sh", "com.jetbrains.Rider"], args: ["{path}"], kind: "gui" },
+      datagrip: { label: "DataGrip", command: "datagrip", commands: ["datagrip", "datagrip.sh", "com.jetbrains.DataGrip"], args: ["{path}"], kind: "gui" },
+      fleet: { label: "Fleet", command: "fleet", commands: ["fleet"], args: ["{path}"], kind: "gui" },
+      "android-studio": { label: "Android Studio", command: "android-studio", commands: ["android-studio", "studio", "studio.sh", "com.google.AndroidStudio"], args: ["{path}"], kind: "gui" }
     },
     projects: []
   }
@@ -62,18 +94,33 @@ function defaultConfig() {
 
 function normalizeEditor(editor, id) {
   if (!isObject(editor)) {
-    return { id: id, label: id, command: "", args: ["{path}"], kind: "gui" }
+    return { id: id, label: id, command: "", commands: [], args: ["{path}"], kind: "gui" }
   }
   var kind = "gui"
   if (editor.kind === "terminal") kind = "terminal"
   else if (editor.kind === "direct") kind = "direct"
+  var cmd = String(editor.command || "")
+  var cmds = []
+  var rawCmds = Array.isArray(editor.commands) ? editor.commands : []
+  for (var i = 0; i < rawCmds.length; i++) {
+    var c = String(rawCmds[i] || "").trim()
+    if (c && cmds.indexOf(c) < 0) cmds.push(c)
+  }
+  if (cmd && cmds.indexOf(cmd) < 0) cmds.unshift(cmd)
   return {
     id: id,
     label: String(editor.label || id),
-    command: String(editor.command || ""),
+    command: cmd || (cmds[0] || ""),
+    commands: cmds,
     args: Array.isArray(editor.args) ? editor.args.map(String) : ["{path}"],
     kind: kind
   }
+}
+
+function editorCommands(editor) {
+  if (!editor) return []
+  if (Array.isArray(editor.commands) && editor.commands.length > 0) return editor.commands
+  return editor.command ? [String(editor.command)] : []
 }
 
 function mergeEditors(base, over) {
@@ -201,8 +248,16 @@ function scanArgs(config, scriptPath, home) {
   }
 
   var editors = config.editors || {}
+  var seenCmds = {}
   for (var id in editors) {
-    if (editors[id].command) args.push("--editor-command", editors[id].command)
+    var candidates = editorCommands(editors[id])
+    for (var k = 0; k < candidates.length; k++) {
+      var cmd = candidates[k]
+      if (cmd && !seenCmds[cmd]) {
+        seenCmds[cmd] = true
+        args.push("--editor-command", cmd)
+      }
+    }
   }
 
   args.push("--")
@@ -271,9 +326,19 @@ function parseScan(raw) {
         tasks: normalizeScanTasks(p.tasks)
       })
     }
+    var resolved = {}
+    if (isObject(data.resolvedCommands)) {
+      var rKeys = Object.keys(data.resolvedCommands)
+      for (var rk = 0; rk < rKeys.length && rk < 256; rk++) {
+        var rKey = String(rKeys[rk] || "")
+        var rVal = String(data.resolvedCommands[rKeys[rk]] || "")
+        if (rKey && rVal) resolved[rKey] = rVal
+      }
+    }
     return {
       projects: projects,
-      availableCommands: Array.isArray(data.availableCommands) ? data.availableCommands.slice(0, 256).map(String) : []
+      availableCommands: Array.isArray(data.availableCommands) ? data.availableCommands.slice(0, 256).map(String) : [],
+      resolvedCommands: resolved
     }
   } catch (e) {
     return null
@@ -716,21 +781,40 @@ function commandAvailable(cmd, available) {
   return list.indexOf(base) >= 0
 }
 
+function editorAvailable(editor, available) {
+  var candidates = editorCommands(editor)
+  for (var i = 0; i < candidates.length; i++) {
+    if (commandAvailable(candidates[i], available)) return true
+  }
+  return false
+}
+
+function resolveEditorCommand(editor, available, resolved) {
+  var candidates = editorCommands(editor)
+  for (var i = 0; i < candidates.length; i++) {
+    var cmd = candidates[i]
+    if (commandAvailable(cmd, available)) {
+      return (resolved && resolved[cmd]) ? String(resolved[cmd]) : cmd
+    }
+  }
+  return editor ? String(editor.command || "") : ""
+}
+
 function availableEditors(config, available) {
   var out = []
   var editors = config.editors || {}
   for (var id in editors) {
-    if (editors[id].command && commandAvailable(editors[id].command, available)) out.push(id)
+    if (editorAvailable(editors[id], available)) out.push(id)
   }
   return out
 }
 
-function actionsFor(project, config, available, effectiveEditorId) {
+function actionsFor(project, config, available, effectiveEditorId, resolvedCommands) {
   var actions = []
   var editorId = effectiveEditorId && config.editors[effectiveEditorId] ? effectiveEditorId : ""
   // Godot projects open in the Godot editor unless the user picked one.
   if (!editorId && project.godot && config.editors.godot
-      && commandAvailable(config.editors.godot.command, available)) editorId = "godot"
+      && editorAvailable(config.editors.godot, available)) editorId = "godot"
   if (!editorId) editorId = config.defaultEditor
   var editor = config.editors[editorId] || config.editors[config.defaultEditor]
 
@@ -743,8 +827,9 @@ function actionsFor(project, config, available, effectiveEditorId) {
       kind: actionKind,
       label: "Open in " + editor.label,
       hint: "Enter",
-      enabled: commandAvailable(editor.command, available),
-      editorId: editorId
+      enabled: editorAvailable(editor, available),
+      editorId: editorId,
+      command: resolveEditorCommand(editor, available, resolvedCommands)
     })
   }
 
@@ -826,7 +911,7 @@ function actionsFor(project, config, available, effectiveEditorId) {
     action.disabledReason = ""
     var required = []
     if (action.kind.indexOf("editor-") === 0) {
-      required.push(editor.command)
+      if (!editorAvailable(editor, available) && editor.command) required.push(editor.command)
       if (editor.kind !== "direct") required.push("setsid", "uwsm-app")
       if (editor.kind === "terminal") required.push("xdg-terminal-exec")
     } else if (action.kind === "terminal") required = ["setsid", "uwsm-app", "xdg-terminal-exec"]
@@ -848,7 +933,7 @@ function actionsFor(project, config, available, effectiveEditorId) {
     if (action.disabledReason) action.enabled = false
   }
   if (project.workspace && project.workspace.tasks.length) {
-    var workspace = workspacePlan(project, config, available, actions[0])
+    var workspace = workspacePlan(project, config, available, actions[0], resolvedCommands)
     actions.splice(1, 0, {id: "workspace", kind: "workspace", group: "Open",
       label: "Open workspace", hint: "Ctrl W", commands: workspace.commands,
       disabledReason: workspace.error, enabled: !workspace.error})
@@ -865,10 +950,10 @@ function actionsFor(project, config, available, effectiveEditorId) {
     .map(function (entry) { return entry.action })
 }
 
-function workspacePlan(project, config, available, editorAction) {
+function workspacePlan(project, config, available, editorAction, resolvedCommands) {
   if (!editorAction || editorAction.kind.indexOf("editor-") !== 0 || !editorAction.enabled)
     return {error: (editorAction && editorAction.disabledReason) || "No available editor"}
-  var commands = [commandFor(editorAction, project, config).argv]
+  var commands = [commandFor(editorAction, project, config, null, available, resolvedCommands).argv]
   for (var i = 0; i < project.workspace.tasks.length; i++) {
     var name = project.workspace.tasks[i]
     var task = (project.tasks || []).find(function (task) { return task.name === name })
@@ -884,7 +969,7 @@ function workspacePlan(project, config, available, editorAction) {
 // Returns { argv: [...] } for direct execution or { shell: "..." } for a
 // string that must run under a shell, or { managed: {...} } for the task runner.
 // null means "nothing to run".
-function commandFor(action, project, config, forceMode) {
+function commandFor(action, project, config, forceMode, available, resolvedCommands) {
   if (!action) return null
   var path = project ? project.path : ""
 
@@ -894,7 +979,8 @@ function commandFor(action, project, config, forceMode) {
     var args = editor.args || ["{path}"]
     var rendered = []
     for (var i = 0; i < args.length; i++) rendered.push(String(args[i]).replace("{path}", path))
-    var cmd = [editor.command].concat(rendered)
+    var execCmd = action.command || resolveEditorCommand(editor, available, resolvedCommands) || editor.command
+    var cmd = [execCmd].concat(rendered)
     if (editor.kind === "terminal") {
       return { argv: ["setsid", "uwsm-app", "--", "xdg-terminal-exec", "--dir=" + path, "-e"].concat(cmd) }
     }
@@ -1001,14 +1087,17 @@ function newProjectCommand(config, home, name, targetRoot) {
   return { argv: ["bash", "-c", command, "project-manager", root, dir], path: dir }
 }
 
-function openConfigCommand(configPath, examplePath, config, available) {
+function openConfigCommand(configPath, examplePath, config, available, resolvedCommands) {
   var cfg = config || defaultConfig()
   var editorId = cfg.defaultEditor
   var avail = availableEditors(cfg, available)
   if (avail.indexOf(editorId) < 0) editorId = avail[0] || ""
   var editor = editorId ? cfg.editors[editorId] : null
   if (!editor) return null
-  var openArgv = commandFor({ kind: "editor-" + editor.kind, editorId: editorId }, { path: configPath }, cfg).argv
+  var openArgv = commandFor(
+    { kind: "editor-" + editor.kind, editorId: editorId, command: resolveEditorCommand(editor, available, resolvedCommands) },
+    { path: configPath }, cfg
+  ).argv
   var seed = 'mkdir -p -- "$(dirname "$1")"; if [[ ! -e "$1" && -f "$2" ]]; then cp -- "$2" "$1"; fi; exec "${@:3}"'
   return { argv: ["bash", "-c", seed, "project-manager", configPath, examplePath || ""].concat(openArgv) }
 }
@@ -1058,7 +1147,7 @@ function applyPreferences(projects, preferences, config, available) {
     if (saved.editor && config.editors[saved.editor]) p.editor = saved.editor
     var id = p.editor
     if (!id && p.godot && config.editors.godot
-        && commandAvailable(config.editors.godot.command, available)) id = "godot"
+        && editorAvailable(config.editors.godot, available)) id = "godot"
     if (!id) id = config.defaultEditor
     p.editorId = id
     p.editorLabel = config.editors[id] ? config.editors[id].label : id
@@ -1126,6 +1215,8 @@ if (typeof module !== "undefined") {
     typeLabel: typeLabel,
     primaryType: primaryType,
     commandAvailable: commandAvailable,
+    editorAvailable: editorAvailable,
+    resolveEditorCommand: resolveEditorCommand,
     availableEditors: availableEditors,
     actionsFor: actionsFor,
     commandFor: commandFor,

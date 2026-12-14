@@ -10,12 +10,13 @@
     "exclude": ["node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build", "target", "vendor", ".cache", ".next", ".turbo", "coverage"]
   },
   "editors": {
-    "omarchy": { "label": "Default editor", "command": "omarchy-launch-editor", "args": ["{path}"], "kind": "direct" },
-    "vscode": { "label": "VS Code", "command": "code", "args": ["{path}"], "kind": "gui" },
-    "zed": { "label": "Zed", "command": "zed", "args": ["{path}"], "kind": "gui" },
-    "cursor": { "label": "Cursor", "command": "cursor", "args": ["{path}"], "kind": "gui" },
-    "nvim": { "label": "Neovim", "command": "nvim", "args": ["{path}"], "kind": "terminal" },
-    "godot": { "label": "Godot", "command": "godot", "args": ["--path", "{path}", "--editor"], "kind": "gui" }
+    "omarchy": { "label": "Default editor", "command": "omarchy-launch-editor", "commands": ["omarchy-launch-editor"], "args": ["{path}"], "kind": "direct" },
+    "plain": { "label": "Plain", "command": "plain", "commands": ["plain"], "args": ["--", "{path}"], "kind": "gui" },
+    "vscode": { "label": "VS Code", "command": "code", "commands": ["code", "code-oss", "code-insiders", "com.visualstudio.code"], "args": ["{path}"], "kind": "gui" },
+    "zed": { "label": "Zed", "command": "zed", "commands": ["zeditor", "zed", "zed-preview", "dev.zed.Zed"], "args": ["{path}"], "kind": "gui" },
+    "cursor": { "label": "Cursor", "command": "cursor", "commands": ["cursor"], "args": ["{path}"], "kind": "gui" },
+    "nvim": { "label": "Neovim", "command": "nvim", "commands": ["nvim"], "args": ["{path}"], "kind": "terminal" },
+    "godot": { "label": "Godot", "command": "godot", "commands": ["godot", "godot4", "godot-mono", "org.godotengine.Godot"], "args": ["--path", "{path}", "--editor"], "kind": "gui" }
   },
   "projects": [
     {

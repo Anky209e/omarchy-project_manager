@@ -462,23 +462,54 @@ while IFS= read -r -d '' real; do
 done < <(printf '%s\0' "${!names[@]}" | sort -z)
 
 avail=()
+RESOLVED_PAIRS=()
+EDITOR_EXTRA_DIRS=(
+  "${HOME:-}/.local/bin"
+  "${HOME:-}/bin"
+  "${HOME:-}/.cargo/bin"
+  "${HOME:-}/.local/share/omarchy/bin"
+  "/usr/share/omarchy/bin"
+  "${HOME:-}/.local/share/JetBrains/Toolbox/scripts"
+  "${HOME:-}/.local/share/flatpak/exports/bin"
+  "/var/lib/flatpak/exports/bin"
+)
+
 add_avail() {
-  local c="${1:-}" base
+  local c="${1:-}" search_extra="${2:-0}" resolved="" dir
   [[ -n $c ]] || return 0
   if [[ $c == */* ]]; then
-    [[ -x $c ]] || return 0
+    [[ ! -d $c && -x $c ]] || return 0
+  elif command -v "$c" >/dev/null 2>&1; then
+    :
+  elif ((search_extra)) && [[ $c != *..* ]]; then
+    for dir in "${EDITOR_EXTRA_DIRS[@]}"; do
+      [[ -n $dir && ! -d "$dir/$c" && -x "$dir/$c" ]] || continue
+      resolved="$dir/$c"
+      break
+    done
+    [[ -n $resolved ]] || return 0
   else
-    command -v "$c" >/dev/null 2>&1 || return 0
+    return 0
   fi
   for existing in "${avail[@]:-}"; do
-    [[ $existing == "$c" ]] && return 0
+    if [[ $existing == "$c" ]]; then
+      return 0
+    fi
   done
   avail+=("$c")
+  if [[ -n $resolved ]]; then
+    RESOLVED_PAIRS+=("$c" "$resolved")
+  fi
 }
 
-for c in "${editors[@]:-}" setsid uwsm-app git lazygit wl-copy xdg-open xdg-terminal-exec omarchy-launch-browser "${NEEDED[@]:-}"; do
+for c in "${editors[@]:-}"; do
   [[ -n $c ]] || continue
-  add_avail "$c"
+  add_avail "$c" 1
+done
+
+for c in setsid uwsm-app git lazygit wl-copy xdg-open xdg-terminal-exec omarchy-launch-browser "${NEEDED[@]:-}"; do
+  [[ -n $c ]] || continue
+  add_avail "$c" 0
 done
 
 if ((${#avail[@]})); then
@@ -487,8 +518,17 @@ else
   avail_json='[]'
 fi
 
-jq -s --argjson available "$avail_json" \
-  '{projects: ., availableCommands: $available}' "$tmp" >"$out_tmp" || exit 1
+if ((${#RESOLVED_PAIRS[@]})); then
+  resolved_json=$(printf '%s\0' "${RESOLVED_PAIRS[@]}" | jq -Rs '
+    (if length > 0 then (split("\u0000")[:-1]) else [] end) as $pairs
+    | reduce range(0; ($pairs | length); 2) as $i ({}; . + {($pairs[$i]): $pairs[$i+1]})
+  ')
+else
+  resolved_json='{}'
+fi
+
+jq -s --argjson available "$avail_json" --argjson resolved "$resolved_json" \
+  '{projects: ., availableCommands: $available, resolvedCommands: $resolved}' "$tmp" >"$out_tmp" || exit 1
 out_size=$(wc -c <"$out_tmp")
 if ((out_size > MAX_OUTPUT_BYTES)); then
   printf 'project-manager: scan output exceeds %d bytes\n' "$MAX_OUTPUT_BYTES" >&2

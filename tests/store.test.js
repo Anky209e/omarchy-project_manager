@@ -281,3 +281,32 @@ test('parseScan enforces output size limits and bounds tasks and task names', ()
   assert.ok(parsed.projects[0].tasks.every(t => t.name.length <= 160 && !/[\x00-\x1f\x7f]/.test(t.name)))
   assert.ok(!/[\x00-\x1f\x7f]/.test(parsed.projects[0].name))
 })
+
+test('editor detection supports plain, Arch zeditor alias, JetBrains IDEs, and resolvedCommands paths', () => {
+  const config = Store.normalizeConfig({}, '/home/test')
+  const available = ['omarchy-launch-editor', 'plain', 'zeditor', 'helix', 'idea', 'setsid', 'uwsm-app']
+  const resolved = { idea: '/home/test/.local/share/JetBrains/Toolbox/scripts/idea' }
+  const detected = Store.availableEditors(config, available)
+  for (const id of ['omarchy', 'plain', 'zed', 'helix', 'idea']) {
+    assert.ok(detected.includes(id), `Expected ${id} in availableEditors`)
+  }
+  assert.ok(!detected.includes('cursor'))
+
+  const project = { path: '/tmp/app', name: 'App', tasks: [] }
+  const zedAction = Store.actionsFor(project, config, available, 'zed', resolved)[0]
+  assert.equal(zedAction.enabled, true)
+  assert.deepEqual(Store.commandFor(zedAction, project, config).argv, ['setsid', 'uwsm-app', '--', 'zeditor', '/tmp/app'])
+
+  const plainAction = Store.actionsFor(project, config, available, 'plain', resolved)[0]
+  assert.deepEqual(Store.commandFor(plainAction, project, config).argv, ['setsid', 'uwsm-app', '--', 'plain', '--', '/tmp/app'])
+
+  const ideaAction = Store.actionsFor(project, config, available, 'idea', resolved)[0]
+  assert.deepEqual(Store.commandFor(ideaAction, project, config).argv, [
+    'setsid', 'uwsm-app', '--', '/home/test/.local/share/JetBrains/Toolbox/scripts/idea', '/tmp/app'
+  ])
+
+  const args = Store.scanArgs(config, '/tmp/project-manager.sh', '/home/test')
+  assert.ok(args.includes('zeditor'))
+  assert.ok(args.includes('plain'))
+  assert.ok(args.includes('idea'))
+})
