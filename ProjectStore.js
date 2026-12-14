@@ -128,7 +128,14 @@ function mergeEditors(base, over) {
   var k
   for (k in base) out[k] = normalizeEditor(base[k], k)
   if (isObject(over)) {
-    for (k in over) out[k] = normalizeEditor(over[k], k)
+    for (k in over) {
+      var normalized = normalizeEditor(over[k], k)
+      if (out[k] && isObject(over[k]) && !Array.isArray(over[k].commands)
+          && (!over[k].command || normalized.command === out[k].command)) {
+        normalized.commands = out[k].commands.slice()
+      }
+      out[k] = normalized
+    }
   }
   return out
 }

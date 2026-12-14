@@ -466,6 +466,7 @@ RESOLVED_PAIRS=()
 EDITOR_EXTRA_DIRS=(
   "${HOME:-}/.local/bin"
   "${HOME:-}/bin"
+  "${HOME:-}/.local/zed.app/bin"
   "${HOME:-}/.cargo/bin"
   "${HOME:-}/.local/share/omarchy/bin"
   "/usr/share/omarchy/bin"

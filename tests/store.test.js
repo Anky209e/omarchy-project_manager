@@ -309,6 +309,22 @@ test('editor detection supports plain, Arch zeditor alias, JetBrains IDEs, and r
   assert.ok(args.includes('zeditor'))
   assert.ok(args.includes('plain'))
   assert.ok(args.includes('idea'))
+
+  // Legacy config with `{ zed: { command: 'zed' } }` (no `commands`) still inherits `zeditor` alias.
+  const legacyCfg = Store.normalizeConfig({
+    editors: {
+      zed: { label: 'Zed', command: 'zed', args: ['{path}'], kind: 'gui' },
+      customZed: undefined
+    }
+  }, '/home/test')
+  assert.ok(Store.scanArgs(legacyCfg, '/tmp/project-manager.sh', '/home/test').includes('zeditor'))
+  assert.ok(Store.availableEditors(legacyCfg, ['zeditor']).includes('zed'))
+
+  // Explicit custom command override replaces aliases instead of inheriting them.
+  const customCfg = Store.normalizeConfig({
+    editors: { zed: { label: 'Custom Zed', command: '/opt/my-zed', args: ['{path}'], kind: 'gui' } }
+  }, '/home/test')
+  assert.deepEqual(customCfg.editors.zed.commands, ['/opt/my-zed'])
 })
 
 test('manually added project folders persist in preferences, join scanArgs, and can be removed', () => {
