@@ -47,9 +47,11 @@ It has its own plugin ID and does not replace the built-in clipboard.
   detail pane.
 - **lazygit** — any git repo gets a single "Open in lazygit" action (enabled when
   `lazygit` is installed), also bound to `Ctrl+Shift+G`.
-- **Clone & create** — `Ctrl+L` clones a repo into your first discovery root;
-  `Ctrl+N` scaffolds a new project (`mkdir` + `git init`). Operations run in
-  the overlay, report failures, and refresh discovery when they finish.
+- **Clone, create, or add folder** — `Ctrl+L` clones a repo into your first
+  discovery root; `Ctrl+N` creates a new project (`mkdir` + `git init`) or lets
+  you pick/type an existing folder (`Ctrl+Shift+N` opens the folder browser
+  directly, with `zenity` picker support if installed). Operations run in the
+  overlay, report failures, and refresh discovery when they finish.
 - **Fresh metadata** — opening the overlay refreshes projects and Git status.
 - **Browser & clipboard** — `Ctrl+G` opens the repository remote; `Ctrl+Y` copies
   the project path.
@@ -281,7 +283,8 @@ and compositor focus still need an interactive check.
 | `Ctrl+G` | Open the repository in the browser |
 | `Ctrl+Shift+G` | Open the repo in lazygit |
 | `Ctrl+Y` | Copy the project path |
-| `Ctrl+N` | New project (name prompt, with destination root picker if multiple roots) |
+| `Ctrl+N` | New project (create folder with `git init`, paste a path, or switch to Add existing folder) |
+| `Ctrl+Shift+N` | Add an existing project folder (type/tab-complete or pick with `zenity`) |
 | `Ctrl+L` | Clone a repository (live output in task console) |
 | `Ctrl+R` | Rescan projects |
 | `Ctrl+,` | Open `~/.config/omarchy/project-manager.json` in your editor |

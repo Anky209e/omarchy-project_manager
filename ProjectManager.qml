@@ -48,6 +48,11 @@ Item {
   property string promptRoot: ""
   property int promptIndex: -1
   property var workspaceSelection: []
+  property string dirExistsPath: ""
+  property var dirSubfolders: []
+  property string pendingSelectPath: ""
+  property string folderPickerStartPath: ""
+  property string folderPickerPrevText: ""
   readonly property var promptOptions: {
     if (root.promptKind === "project-group") {
       return Store.matchingGroups(root.projects, root.promptText).map(function (name) {
@@ -75,14 +80,55 @@ Item {
       }
       return opts
     }
-    if (root.promptKind === "new-project" || root.promptKind === "clone") {
+    if (root.promptKind === "new-project") {
+      var newOpts = []
       var roots = Store.configuredRoots(root.config, root.home)
-      if (roots.length <= 1) return []
-      return roots.map(function (r) {
-        var display = (root.home && r.indexOf(root.home + "/") === 0) ? "~" + r.slice(root.home.length) : r
-        var selected = (root.promptRoot || roots[0]) === r
-        return {group: "Destination folder", value: r, label: (selected ? "✓  " : "○  ") + display}
+      if (roots.length > 1) {
+        for (var rIdx = 0; rIdx < roots.length; rIdx++) {
+          var r = roots[rIdx]
+          var selected = (root.promptRoot || roots[0]) === r
+          newOpts.push({group: "Destination folder", value: r, label: (selected ? "✓  " : "○  ") + root.displayHomePath(r)})
+        }
+      }
+      newOpts.push({group: "Or add existing", label: "Add existing folder…", addFolder: true})
+      return newOpts
+    }
+    if (root.promptKind === "clone") {
+      var cloneRoots = Store.configuredRoots(root.config, root.home)
+      if (cloneRoots.length <= 1) return []
+      return cloneRoots.map(function (cr) {
+        var cSel = (root.promptRoot || cloneRoots[0]) === cr
+        return {group: "Destination folder", value: cr, label: (cSel ? "✓  " : "○  ") + root.displayHomePath(cr)}
       })
+    }
+    if (root.promptKind === "add-folder") {
+      var folderOpts = []
+      if (root.dirExistsPath) {
+        folderOpts.push({
+          group: "Selected folder",
+          label: "✓  Add folder: " + root.displayHomePath(root.dirExistsPath),
+          value: root.dirExistsPath,
+          useCurrent: true
+        })
+      }
+      if (Store.commandAvailable("zenity", root.availableCommands)) {
+        folderOpts.push({
+          group: "System picker",
+          label: "Browse with folder picker…",
+          browseFolder: true
+        })
+      }
+      for (var sIdx = 0; sIdx < root.dirSubfolders.length; sIdx++) {
+        var subPath = root.dirSubfolders[sIdx]
+        var subName = Store.basename(subPath)
+        folderOpts.push({
+          group: "Subfolders",
+          label: "▸  " + subName + "/",
+          value: subPath,
+          descend: true
+        })
+      }
+      return folderOpts
     }
     if (root.promptKind === "workspace-setup") {
       var project = root.projects.find(function (entry) { return entry.path === root.promptProjectPath })
@@ -116,6 +162,8 @@ Item {
     }
     list.push({id: "global-new", kind: "empty", group: "Actions",
       label: strings.t("empty.newProject", "New project"), hint: "Ctrl N", enabled: true})
+    list.push({id: "global-add-folder", kind: "empty", group: "Actions",
+      label: strings.t("empty.addFolder", "Add existing folder"), hint: "Ctrl ⇧N", enabled: true})
     list.push({id: "global-clone", kind: "empty", group: "Actions",
       label: "Clone repository", hint: "Ctrl L", enabled: true})
     var recent = Store.lastUsedProject(root.projects, root.usage)
@@ -227,6 +275,71 @@ Item {
     return false
   }
 
+  function displayHomePath(path) {
+    var p = String(path || "")
+    if (root.home && p === root.home) return "~"
+    if (root.home && p.indexOf(root.home + "/") === 0) return "~" + p.slice(root.home.length)
+    return p
+  }
+
+  function hasAddedPreferences(prefs) {
+    var projects = prefs && prefs.projects ? prefs.projects : {}
+    for (var k in projects) {
+      if (projects[k] && projects[k].added) return true
+    }
+    return false
+  }
+
+  function refreshFolderSuggestions() {
+    if (root.mode !== "prompt" || root.promptKind !== "add-folder") return
+    var expanded = Store.expandPath(root.promptText.trim() || "~/", root.home)
+    if (!expanded || expanded.charAt(0) !== "/") {
+      root.dirExistsPath = ""
+      root.dirSubfolders = []
+      return
+    }
+    var script = 'p="$1"; cur="$p"; prefix=""; '
+      + 'if [[ ! -d $cur ]]; then cur=$(dirname -- "$p"); prefix=$(basename -- "$p"); fi; '
+      + '[[ -d $cur ]] || exit 0; '
+      + 'real=$(realpath -e -- "$cur" 2>/dev/null) || exit 0; '
+      + 'printf "DIR\\t%s\\n" "$real"; count=0; '
+      + 'while IFS= read -r -d "" entry; do '
+      + 'base=${entry##*/}; '
+      + 'if [[ -n $prefix ]]; then [[ ${base,,} == "${prefix,,}"* ]] || continue; '
+      + 'else [[ $base == .* ]] && continue; fi; '
+      + 'printf "SUB\\t%s\\n" "$entry"; '
+      + '((++count >= 40)) && break; '
+      + 'done < <(find "$real" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null | sort -z)'
+    dirListProc.nextCommand = ["bash", "-c", script, "project-manager", expanded]
+    dirScanTimer.restart()
+  }
+
+  function submitAddFolder(rawPath) {
+    var cmd = Store.addFolderCommand(root.home, rawPath)
+    if (!cmd) {
+      root.promptError = strings.t("prompt.invalidFolder", "Enter a folder path starting with ~/ or /")
+      promptInput.forceActiveFocus()
+      return
+    }
+    if (addFolderProc.running || projectProc.running) {
+      root.setStatus(strings.t("status.opRunning", "A project operation is already running"))
+      return
+    }
+    addFolderProc.command = cmd.argv
+    addFolderProc.running = true
+  }
+
+  function launchFolderPicker() {
+    if (!Store.commandAvailable("zenity", root.availableCommands) || folderPickerProc.running) return
+    var startDir = root.dirExistsPath || Store.expandPath(root.promptText.trim(), root.home)
+    if (!startDir || startDir.charAt(0) !== "/") startDir = Store.defaultRoot(root.config, root.home)
+    root.folderPickerStartPath = startDir.replace(/\/+$/, "") + "/"
+    root.folderPickerPrevText = root.promptText
+    root.opened = false
+    folderPickerProc.command = ["zenity", "--file-selection", "--directory", "--title=Add existing project folder", "--filename=" + root.folderPickerStartPath]
+    folderPickerProc.running = true
+  }
+
   function projectAt(index) {
     return (index >= 0 && index < root.displayProjects.length) ? root.displayProjects[index] : null
   }
@@ -312,7 +425,7 @@ Item {
       root.scanPending = true
       return
     }
-    scanProc.command = Store.scanArgs(root.config, root.scriptPath, root.home)
+    scanProc.command = Store.scanArgs(root.config, root.scriptPath, root.home, root.preferences)
     root.scanning = true
     scanProc.running = true
   }
@@ -369,8 +482,8 @@ Item {
   // ---------------------------------------------------------------- model
 
   function rebuild(preserveSelection) {
-    var selectedPath = preserveSelection !== false && root.currentProject ? root.currentProject.path : ""
-    var merged = Store.mergeProjects(root.scanned, root.config, root.home)
+    var selectedPath = root.pendingSelectPath || (preserveSelection !== false && root.currentProject ? root.currentProject.path : "")
+    var merged = Store.mergeProjects(root.scanned, root.config, root.home, root.preferences)
     merged = Store.applyPreferences(merged, root.preferences, root.config, root.availableCommands)
     root.projects = Store.rankProjects(merged, root.usage, Date.now())
 
@@ -416,7 +529,12 @@ Item {
 
     if (selectedPath) {
       for (var j = 0; j < visible.length; j++) {
-        if (visible[j].path === selectedPath) { root.selectedIndex = j; break }
+        var aliases = visible[j].aliases || []
+        if (visible[j].path === selectedPath || aliases.indexOf(selectedPath) >= 0) {
+          root.selectedIndex = j
+          if (root.pendingSelectPath === selectedPath) root.pendingSelectPath = ""
+          break
+        }
       }
     }
     root.rebuildActions()
@@ -521,7 +639,8 @@ Item {
       return
     }
     if (action.id === "clear-search") root.setFilter("")
-    else if (action.id === "global-new") root.openPrompt("new-project", strings.t("prompt.newProjectTitle", "New project name"))
+    else if (action.id === "global-new") root.openPrompt("new-project", strings.t("prompt.newProjectTitle", "New project"))
+    else if (action.id === "global-add-folder") root.openPrompt("add-folder", strings.t("prompt.addFolderTitle", "Add existing folder"))
     else if (action.id === "global-clone") root.openPrompt("clone", strings.t("prompt.cloneTitle", "Clone repository URL"))
     else if (action.id === "global-resume") root.resumeProject()
     else if (action.id === "global-rescan") root.runScan()
@@ -545,6 +664,14 @@ Item {
       return
     }
     if (action.id === "clear-group") { root.savePreference(project.path, "group", ""); return }
+    if (action.id === "remove-manual") {
+      root.scanned = root.scanned.filter(function (entry) {
+        return entry.path !== project.path && (!entry.aliases || entry.aliases.indexOf(project.path) < 0)
+      })
+      root.savePreference(project.path, "added", false)
+      root.runScan()
+      return
+    }
     if (action.kind === "workspace-setup") {
       root.promptProjectPath = project.path
       root.workspaceSelection = project.workspace ? project.workspace.tasks.slice() : []
@@ -594,26 +721,40 @@ Item {
     root.mode = "prompt"
     root.promptKind = kind
     root.promptTitle = title
-    root.promptText = ""
     root.promptError = ""
     root.promptRoot = Store.defaultRoot(root.config, root.home)
-    promptInput.text = ""
+    root.dirExistsPath = ""
+    root.dirSubfolders = []
+    var initialText = ""
+    if (kind === "add-folder") {
+      initialText = root.displayHomePath(root.promptRoot || root.home)
+      if (initialText && initialText.charAt(initialText.length - 1) !== "/") initialText += "/"
+    }
+    root.promptText = initialText
+    promptInput.text = initialText
     root.promptIndex = (kind === "workspace-setup" || kind === "select-editor") ? 0 : -1
+    if (kind === "add-folder") root.refreshFolderSuggestions()
     Qt.callLater(function () {
       if (root.mode !== "prompt") return
       if (root.promptKind === "workspace-setup" || root.promptKind === "select-editor")
         keyCatcher.forceActiveFocus()
-      else promptInput.forceActiveFocus()
+      else {
+        promptInput.forceActiveFocus()
+        promptInput.cursorPosition = promptInput.text.length
+      }
     })
   }
 
   function closePrompt() {
+    dirScanTimer.stop()
     root.mode = "list"
     root.promptKind = ""
     root.promptProjectPath = ""
     root.promptRoot = ""
     root.promptText = ""
     root.promptError = ""
+    root.dirExistsPath = ""
+    root.dirSubfolders = []
     promptInput.text = ""
     keyCatcher.forceActiveFocus()
   }
@@ -628,6 +769,27 @@ Item {
   function selectPromptOption(index) {
     var option = root.promptOptions[index]
     if (!option) return
+    if (option.addFolder) {
+      root.openPrompt("add-folder", strings.t("prompt.addFolderTitle", "Add existing folder"))
+      return
+    }
+    if (option.browseFolder) {
+      root.launchFolderPicker()
+      return
+    }
+    if (option.useCurrent) {
+      root.submitAddFolder(option.value)
+      return
+    }
+    if (option.descend) {
+      var nextPath = root.displayHomePath(option.value)
+      if (nextPath && nextPath.charAt(nextPath.length - 1) !== "/") nextPath += "/"
+      promptInput.text = nextPath
+      promptInput.cursorPosition = promptInput.text.length
+      root.promptIndex = -1
+      promptInput.forceActiveFocus()
+      return
+    }
     if (root.promptKind === "project-group") {
       root.promptIndex = index
       root.acceptPrompt()
@@ -667,7 +829,28 @@ Item {
       return
     }
 
+    if (kind === "add-folder") {
+      if (selected && selected.browseFolder) {
+        root.launchFolderPicker()
+        return
+      }
+      if (selected && selected.descend) {
+        root.selectPromptOption(root.promptIndex)
+        return
+      }
+      root.submitAddFolder((selected && selected.useCurrent) ? selected.value : value)
+      return
+    }
+
     if (kind === "new-project") {
+      if (selected && selected.addFolder) {
+        root.openPrompt("add-folder", strings.t("prompt.addFolderTitle", "Add existing folder"))
+        return
+      }
+      if (value.charAt(0) === "/" || value === "~" || value.indexOf("~/") === 0) {
+        root.submitAddFolder(value)
+        return
+      }
       var created = Store.newProjectCommand(root.config, root.home, value, targetRoot)
       if (!created) {
         root.promptError = strings.t("prompt.invalidName", "Invalid project name")
@@ -679,6 +862,7 @@ Item {
         root.setStatus(strings.t("status.opRunning", "A project operation is already running"))
         return
       }
+      root.pendingSelectPath = created.path
       root.closePrompt()
       projectProc.command = created.argv
       root.setStatus(strings.t("status.creatingProject", "Creating project…"), true)
@@ -856,8 +1040,11 @@ Item {
         return
       }
       root.lastSavedPrefsText = ""
+      var hadAdded = root.hasAddedPreferences(root.preferences)
       root.preferences = Store.parsePreferences(content)
       root.preferencesLoaded = true
+      if (root.hasAddedPreferences(root.preferences) !== hadAdded || root.hasAddedPreferences(root.preferences))
+        root.runScan()
       root.rebuild()
       root.resumeWhenReady()
     }
@@ -983,6 +1170,111 @@ Item {
     }
   }
 
+  Process {
+    id: addFolderProc
+    property string outPath: ""
+    property string errOutput: ""
+    onStarted: { outPath = ""; errOutput = "" }
+    stdout: SplitParser {
+      onRead: function (line) {
+        if (!addFolderProc.outPath && line) addFolderProc.outPath = String(line).replace(/\0/g, "").trim()
+      }
+    }
+    stderr: SplitParser {
+      onRead: function (line) {
+        if (addFolderProc.errOutput.length < 512 && line) addFolderProc.errOutput += String(line).trim() + " "
+      }
+    }
+    onExited: function (code, status) {
+      if (code === 0 && status === 0 && addFolderProc.outPath) {
+        var resolvedPath = addFolderProc.outPath
+        root.pendingSelectPath = resolvedPath
+        root.closePrompt()
+        if (root.filterText) root.setFilter("")
+        root.savePreference(resolvedPath, "added", true)
+        root.runScan()
+      } else {
+        var msg = addFolderProc.errOutput.trim() || "Folder does not exist"
+        if (root.mode !== "prompt")
+          root.openPrompt("add-folder", strings.t("prompt.addFolderTitle", "Add existing folder"))
+        root.promptError = msg
+        Qt.callLater(function () {
+          if (root.mode === "prompt") {
+            promptInput.forceActiveFocus()
+            promptInput.cursorPosition = promptInput.text.length
+          }
+        })
+      }
+    }
+  }
+
+  Timer {
+    id: dirScanTimer
+    interval: 50
+    onTriggered: {
+      if (root.mode !== "prompt" || root.promptKind !== "add-folder") return
+      if (dirListProc.running) {
+        dirListProc.pendingRestart = true
+        return
+      }
+      dirListProc.command = dirListProc.nextCommand
+      dirListProc.running = true
+    }
+  }
+
+  Process {
+    id: dirListProc
+    property var nextCommand: []
+    property bool pendingRestart: false
+    property string foundDir: ""
+    property var foundSubs: []
+    onStarted: { foundDir = ""; foundSubs = [] }
+    stdout: SplitParser {
+      onRead: function (line) {
+        var idx = line.indexOf("\t")
+        if (idx < 0) return
+        var kind = line.slice(0, idx)
+        var val = line.slice(idx + 1)
+        if (kind === "DIR") dirListProc.foundDir = val
+        else if (kind === "SUB" && dirListProc.foundSubs.length < 40) dirListProc.foundSubs.push(val)
+      }
+    }
+    onExited: function () {
+      if (root.mode === "prompt" && root.promptKind === "add-folder") {
+        root.dirExistsPath = dirListProc.foundDir
+        root.dirSubfolders = dirListProc.foundSubs
+      }
+      if (dirListProc.pendingRestart) {
+        dirListProc.pendingRestart = false
+        dirScanTimer.restart()
+      }
+    }
+  }
+
+  Process {
+    id: folderPickerProc
+    property string pickedPath: ""
+    onStarted: pickedPath = ""
+    stdout: SplitParser {
+      onRead: function (line) {
+        if (!folderPickerProc.pickedPath && line) folderPickerProc.pickedPath = String(line).trim()
+      }
+    }
+    onExited: function (code, status) {
+      var chosen = (code === 0 && status === 0) ? folderPickerProc.pickedPath : ""
+      root.opened = true
+      if (chosen) {
+        root.submitAddFolder(chosen)
+      } else {
+        root.openPrompt("add-folder", strings.t("prompt.addFolderTitle", "Add existing folder"))
+        if (root.folderPickerPrevText) {
+          promptInput.text = root.folderPickerPrevText
+          promptInput.cursorPosition = promptInput.text.length
+        }
+      }
+    }
+  }
+
   OverlayWindow {
     id: panel
     shown: root.opened
@@ -1090,8 +1382,13 @@ Item {
             event.accepted = true
             return
           }
+          if (ctrlMod && (event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_N) {
+            root.openPrompt("add-folder", strings.t("prompt.addFolderTitle", "Add existing folder"))
+            event.accepted = true
+            return
+          }
           if (ctrlMod && event.key === Qt.Key_N) {
-            root.openPrompt("new-project", strings.t("prompt.newProjectTitle", "New project name"))
+            root.openPrompt("new-project", strings.t("prompt.newProjectTitle", "New project"))
             event.accepted = true
             return
           }
@@ -1720,8 +2017,15 @@ Item {
                       radius: root.innerRadius
                       onClicked: {
                         if (root.filterText) root.setFilter("")
-                        else root.openPrompt("new-project", strings.t("prompt.newProjectTitle", "New project name"))
+                        else root.openPrompt("new-project", strings.t("prompt.newProjectTitle", "New project"))
                       }
+                    }
+                    OverlayButton {
+                      text: strings.t("empty.addFolder", "Add folder")
+                      foreground: root.foreground; background: root.background; accent: root.accent
+                      fontFamily: root.fontFamily; pixelSize: root.fCaption
+                      radius: root.innerRadius
+                      onClicked: root.openPrompt("add-folder", strings.t("prompt.addFolderTitle", "Add existing folder"))
                     }
                     OverlayButton {
                       text: strings.t("empty.rescan", "Rescan")
@@ -1978,7 +2282,8 @@ Item {
                         verticalAlignment: Text.AlignVCenter
                         visible: promptInput.text.length === 0
                         text: root.promptKind === "clone" ? "https://github.com/user/repo.git"
-                          : (root.promptKind === "new-project" ? "my-new-project" : "Group name")
+                          : (root.promptKind === "new-project" ? "my-new-project  or  ~/path/to/folder"
+                            : (root.promptKind === "add-folder" ? "~/Projects/existing-folder" : "Group name"))
                         color: root.foreground
                         opacity: 0.42
                         font.family: root.fontFamily
@@ -2004,38 +2309,55 @@ Item {
                         Accessible.name: root.promptTitle
                         onTextChanged: {
                           root.promptText = text
-                          if (root.promptKind === "project-group") root.promptIndex = -1
+                          if (root.promptKind === "project-group" || root.promptKind === "add-folder" || root.promptKind === "new-project")
+                            root.promptIndex = -1
                           root.promptError = ""
+                          if (root.promptKind === "add-folder") root.refreshFolderSuggestions()
                         }
                         Keys.onDownPressed: function (event) {
-                          if (root.promptKind === "project-group") {
+                          if (root.promptKind === "project-group" || root.promptKind === "add-folder") {
                             root.movePromptSelection(1)
                             return
                           }
                           if ((root.promptKind === "new-project" || root.promptKind === "clone") && root.promptOptions.length > 0) {
                             root.movePromptSelection(1)
-                            if (root.promptIndex >= 0 && root.promptOptions[root.promptIndex])
+                            if (root.promptIndex >= 0 && root.promptOptions[root.promptIndex] && root.promptOptions[root.promptIndex].value)
                               root.promptRoot = root.promptOptions[root.promptIndex].value
                             return
                           }
                           event.accepted = false
                         }
                         Keys.onUpPressed: function (event) {
-                          if (root.promptKind === "project-group") {
+                          if (root.promptKind === "project-group" || root.promptKind === "add-folder") {
                             root.movePromptSelection(-1)
                             return
                           }
                           if ((root.promptKind === "new-project" || root.promptKind === "clone") && root.promptOptions.length > 0) {
                             root.movePromptSelection(-1)
-                            if (root.promptIndex >= 0 && root.promptOptions[root.promptIndex])
+                            if (root.promptIndex >= 0 && root.promptOptions[root.promptIndex] && root.promptOptions[root.promptIndex].value)
                               root.promptRoot = root.promptOptions[root.promptIndex].value
                             return
                           }
                           event.accepted = false
                         }
                         Keys.onTabPressed: function (event) {
-                          if (root.promptKind === "project-group" && root.promptOptions.length > 0)
+                          if (root.promptKind === "add-folder" && root.promptOptions.length > 0) {
+                            var sel = root.promptOptions[root.promptIndex]
+                            if (sel && sel.descend) {
+                              root.selectPromptOption(root.promptIndex)
+                            } else {
+                              var subs = root.promptOptions.filter(function (o) { return !!o.descend })
+                              if (subs.length === 1) {
+                                var nextP = root.displayHomePath(subs[0].value)
+                                promptInput.text = (nextP && nextP.charAt(nextP.length - 1) !== "/") ? nextP + "/" : nextP
+                                promptInput.cursorPosition = promptInput.text.length
+                              } else {
+                                root.movePromptSelection(1)
+                              }
+                            }
+                          } else if (root.promptKind === "project-group" && root.promptOptions.length > 0) {
                             root.movePromptSelection(1)
+                          }
                           event.accepted = true
                         }
                         onAccepted: root.acceptPrompt()
@@ -2058,8 +2380,16 @@ Item {
                           return strings.t("prompt.editorHelp", "Choose an editor for %1, or reset to default.").arg(edProj ? edProj.name : "")
                         }
                         if (root.promptKind === "new-project") {
+                          var trimmedNew = root.promptText.trim()
+                          if (trimmedNew.charAt(0) === "/" || trimmedNew === "~" || trimmedNew.indexOf("~/") === 0)
+                            return "Adds existing folder " + trimmedNew + " directly (or pick Add existing folder below)"
                           var preview = Store.sanitizeProjectName(root.promptText) || "<name>"
                           return "Creates " + dest.replace(/\/+$/, "") + "/" + preview + " with git init"
+                        }
+                        if (root.promptKind === "add-folder") {
+                          return root.dirExistsPath
+                            ? "Adds existing folder " + root.displayHomePath(root.dirExistsPath) + " to your project list."
+                            : "Type or browse to an existing folder (e.g. ~/Projects/app or /path/to/dir)."
                         }
                         if (root.promptKind === "clone") return "Clones into " + dest
                         return ""
@@ -2126,6 +2456,10 @@ Item {
                   if (root.promptKind === "select-editor") return "[↑↓] choose editor  [Enter] apply  [Esc] cancel"
                   if (root.promptKind === "project-group" && root.promptOptions.length)
                     return "[↑↓] choose group  [Enter] confirm  [Esc] cancel"
+                  if (root.promptKind === "add-folder")
+                    return "[Enter] add folder  [Tab] complete  [↑↓] browse  [Esc] cancel"
+                  if (root.promptKind === "new-project")
+                    return "[Enter] create/add  [↓] options  [Esc] cancel"
                   return "[Enter] confirm  [Esc] cancel"
                 }
                 if (root.mode === "output") return "[Ctrl+X] stop  [Ctrl+Enter] rerun  [Esc] back  · tasks stay alive when closed"

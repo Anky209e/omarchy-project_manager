@@ -244,9 +244,25 @@ ShellRoot {
           input.select(0, 7)
           input.remove(input.selectionStart, input.selectionEnd)
           harness.require(harness.restored.promptText === " name", "Prompt editing did not update the value")
-          harness.restored.closePrompt()
-          harness.require(harness.restored.mode === "list", "Prompt did not return to projects")
-          harness.require(window.activeFocusItem !== input, "Focus stayed trapped on hidden promptInput")
+          harness.require(harness.restored.promptOptions.some(option => option.addFolder),
+            "New project prompt missing Add existing folder option")
+          // Trigger Add existing folder flow using HOME directory (known existing folder)
+          harness.restored.selectPromptOption(harness.restored.promptOptions.findIndex(option => option.addFolder))
+          harness.require(harness.restored.promptKind === "add-folder", "Did not switch to add-folder prompt")
+          harness.restored.submitAddFolder(harness.restored.home)
+          harness.stage = 10
+          return
+        }
+        case 10: {
+          if (harness.restored.mode === "prompt" || !harness.restored.projects.some(p => p.path === harness.restored.home)) return
+          harness.require(harness.restored.currentProject && harness.restored.currentProject.path === harness.restored.home,
+            "Added folder project was not selected")
+          harness.require(harness.restored.currentProject.manual === true, "Added folder not marked manual")
+          harness.restored.runActionById("remove-manual")
+          harness.require(!harness.restored.projects.some(p => p.path === harness.restored.home),
+            "Remove added project action failed")
+          var hiddenInput = harness.find(harness.restored, "promptInput")
+          harness.require(window.activeFocusItem !== hiddenInput, "Focus stayed trapped on hidden promptInput")
           harness.restored.setFilter("Second project")
           harness.restored.runActionById("set-group")
           harness.require(harness.restored.promptOptions.length === 1
@@ -268,19 +284,19 @@ ShellRoot {
             "Workspace tasks were not saved")
           harness.restored.runActionById("workspace")
           harness.require(!harness.restored.opened, "Workspace did not dismiss the overlay")
-          harness.stage = 10
+          harness.stage = 11
           return
         }
-        case 10: {
+        case 11: {
           var log = launchLog.text()
           if (!log.includes("editor:") || !log.includes("workspace-start") || !log.includes("workspace-test")) return
           harness.resumed = instance.createObject(window.contentItem)
           harness.resumed.open('{"resume":true}')
           harness.require(!harness.resumed.opened, "Resume showed the overlay")
-          harness.stage = 11
+          harness.stage = 12
           return
         }
-        case 11:
+        case 12:
           if (launchLog.text().split("editor:").length !== 3) return
           harness.require(!harness.resumed.opened, "Resume did not open the saved editor directly")
           console.log("SMOKE PASS: preferences, groups, prompts, managed tasks, workspace launch and resume")

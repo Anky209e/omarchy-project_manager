@@ -310,3 +310,41 @@ test('editor detection supports plain, Arch zeditor alias, JetBrains IDEs, and r
   assert.ok(args.includes('plain'))
   assert.ok(args.includes('idea'))
 })
+
+test('manually added project folders persist in preferences, join scanArgs, and can be removed', () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const cp = require('node:child_process')
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'project-manager-addfolder-'))
+  try {
+    const folder = path.join(tmp, 'manual-folder')
+    fs.mkdirSync(folder)
+    const cmd = Store.addFolderCommand('/home/test', folder)
+    assert.ok(cmd)
+    const run = cp.spawnSync(cmd.argv[0], cmd.argv.slice(1), { encoding: 'utf8' })
+    assert.equal(run.status, 0)
+    assert.equal(run.stdout.trim(), folder)
+
+    const missing = Store.addFolderCommand('/home/test', path.join(tmp, 'does-not-exist'))
+    assert.notEqual(cp.spawnSync(missing.argv[0], missing.argv.slice(1), { encoding: 'utf8' }).status, 0)
+    assert.equal(Store.addFolderCommand('/home/test', 'relative/no-slash'), null)
+
+    const config = Store.normalizeConfig({ discovery: { enabled: false } }, '/home/test')
+    let prefs = Store.updatePreference({}, folder, 'added', true)
+    assert.equal(Store.parsePreferences(JSON.stringify(prefs)).projects[folder].added, true)
+
+    const scan = Store.scanArgs(config, '/tmp/project-manager.sh', '/home/test', prefs)
+    assert.ok(scan.includes(folder))
+
+    const merged = Store.mergeProjects([], config, '/home/test', prefs)
+    assert.equal(merged.length, 1)
+    assert.equal(merged[0].path, folder)
+    assert.equal(merged[0].manual, true)
+    assert.ok(Store.actionsFor(merged[0], config, []).some(a => a.id === 'remove-manual'))
+
+    prefs = Store.updatePreference(prefs, folder, 'added', false)
+    assert.equal(prefs.projects[folder], undefined)
+    assert.equal(Store.mergeProjects([], config, '/home/test', prefs).length, 0)
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
+})

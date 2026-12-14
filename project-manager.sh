@@ -507,7 +507,7 @@ for c in "${editors[@]:-}"; do
   add_avail "$c" 1
 done
 
-for c in setsid uwsm-app git lazygit wl-copy xdg-open xdg-terminal-exec omarchy-launch-browser "${NEEDED[@]:-}"; do
+for c in setsid uwsm-app git lazygit wl-copy xdg-open xdg-terminal-exec omarchy-launch-browser zenity "${NEEDED[@]:-}"; do
   [[ -n $c ]] || continue
   add_avail "$c" 0
 done

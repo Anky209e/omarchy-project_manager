@@ -236,7 +236,7 @@ function normalizeConfig(raw, home) {
 
 // ---------------------------------------------------------------- scan
 
-function scanArgs(config, scriptPath, home) {
+function scanArgs(config, scriptPath, home, preferences) {
   var args = ["bash", scriptPath, "scan"]
   var discovery = config.discovery || {}
 
@@ -261,8 +261,22 @@ function scanArgs(config, scriptPath, home) {
   }
 
   args.push("--")
+  var seenProjects = {}
   var projects = config.projects || []
-  for (var j = 0; j < projects.length; j++) args.push(projects[j].path)
+  for (var j = 0; j < projects.length; j++) {
+    var pk = pathKey(projects[j].path)
+    if (!pk || seenProjects[pk]) continue
+    seenProjects[pk] = true
+    args.push(projects[j].path)
+  }
+  var prefs = parsePreferences(preferences).projects
+  for (var ap in prefs) {
+    if (!prefs[ap].added) continue
+    var ak = pathKey(ap)
+    if (!ak || seenProjects[ak]) continue
+    seenProjects[ak] = true
+    args.push(ap)
+  }
   return args
 }
 
@@ -425,11 +439,17 @@ function buildProject(path, name, git, meta, config, godot, types, autoTasks) {
   }
 }
 
-function mergeProjects(scanned, config, home) {
+function mergeProjects(scanned, config, home, preferences) {
   var explicit = config.projects || []
   var byPath = {}
   var i
   for (i = 0; i < explicit.length; i++) byPath[pathKey(explicit[i].path)] = explicit[i]
+
+  var prefs = parsePreferences(preferences).projects
+  var addedMap = {}
+  for (var prefPath in prefs) {
+    if (prefs[prefPath].added) addedMap[pathKey(prefPath)] = true
+  }
 
   var out = []
   var used = {}
@@ -439,15 +459,18 @@ function mergeProjects(scanned, config, home) {
     var key = pathKey(s.path)
     if (used[key]) continue
     var meta = byPath[key]
+    var isManual = !!addedMap[key]
     var aliases = s.aliases || []
     for (var j = 0; j < aliases.length; j++) {
       var alias = pathKey(aliases[j])
       if (!meta && byPath[alias]) meta = byPath[alias]
+      if (addedMap[alias]) isManual = true
       used[alias] = true
     }
     used[key] = true
     var project = buildProject(s.path, s.name, s.git, meta, config, s.godot, s.types, s.tasks)
     project.aliases = aliases
+    project.manual = !meta && isManual
     out.push(project)
   }
 
@@ -456,7 +479,20 @@ function mergeProjects(scanned, config, home) {
   for (i = 0; i < explicit.length; i++) {
     var key2 = pathKey(explicit[i].path)
     if (used[key2]) continue
-    out.push(buildProject(explicit[i].path, explicit[i].name, null, explicit[i], config, false, [], []))
+    used[key2] = true
+    var confProj = buildProject(explicit[i].path, explicit[i].name, null, explicit[i], config, false, [], [])
+    confProj.manual = false
+    out.push(confProj)
+  }
+
+  // Manually added folder projects (persisted in preferences.json) also show
+  // immediately before the next scan returns.
+  for (var addedPath in addedMap) {
+    if (used[addedPath]) continue
+    used[addedPath] = true
+    var manProj = buildProject(addedPath, basename(addedPath), null, null, config, false, [], [])
+    manProj.manual = true
+    out.push(manProj)
   }
   return out
 }
@@ -902,6 +938,8 @@ function actionsFor(project, config, available, effectiveEditorId, resolvedComma
     hint: "Ctrl M", enabled: true})
   if (project.group)
     actions.push({id: "clear-group", kind: "group", label: "Remove from group", enabled: true})
+  if (project.manual)
+    actions.push({id: "remove-manual", kind: "group", label: "Remove added project", enabled: true})
   var order = {Open: 0, Git: 1, Tasks: 2, Project: 3}
   for (var j = 0; j < actions.length; j++) {
     var action = actions[j]
@@ -1087,6 +1125,15 @@ function newProjectCommand(config, home, name, targetRoot) {
   return { argv: ["bash", "-c", command, "project-manager", root, dir], path: dir }
 }
 
+function addFolderCommand(home, rawPath) {
+  var s = String(rawPath || "").trim()
+  if (!s || /[\x00-\x1f\x7f]/.test(s)) return null
+  var expanded = expandPath(s, home)
+  if (!expanded || expanded.charAt(0) !== "/") return null
+  var script = 'dir="$1"; [[ -d $dir ]] || { echo "Folder does not exist" >&2; exit 1; }; realpath -e -- "$dir"'
+  return { argv: ["bash", "-c", script, "project-manager", expanded], path: expanded }
+}
+
 function openConfigCommand(configPath, examplePath, config, available, resolvedCommands) {
   var cfg = config || defaultConfig()
   var editorId = cfg.defaultEditor
@@ -1116,6 +1163,7 @@ function parsePreferences(raw) {
       if (typeof entry.editor === "string") clean.editor = entry.editor
       if (typeof entry.group === "string") clean.group = groupName(entry.group)
       if (Array.isArray(entry.workspaceTasks)) clean.workspaceTasks = workspaceTasks(entry.workspaceTasks)
+      if (entry.added === true) clean.added = true
       projects[pathKey(path)] = clean
     }
     return {version: 1, projects: projects}
@@ -1131,7 +1179,12 @@ function updatePreference(preferences, path, field, value) {
   if (field === "editor" && typeof value === "string") entry.editor = value
   if (field === "group" && typeof value === "string") entry.group = groupName(value)
   if (field === "workspaceTasks" && Array.isArray(value)) entry.workspaceTasks = workspaceTasks(value)
-  out.projects[key] = entry
+  if (field === "added" && typeof value === "boolean") {
+    if (value) entry.added = true
+    else delete entry.added
+  }
+  if (Object.keys(entry).length === 0) delete out.projects[key]
+  else out.projects[key] = entry
   return out
 }
 
@@ -1226,6 +1279,7 @@ if (typeof module !== "undefined") {
     sanitizeProjectName: sanitizeProjectName,
     cloneCommand: cloneCommand,
     newProjectCommand: newProjectCommand,
+    addFolderCommand: addFolderCommand,
     openConfigCommand: openConfigCommand,
     parseUsage: parseUsage,
     recordUsage: recordUsage
